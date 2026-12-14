@@ -1,0 +1,48 @@
+Architectures: all amd64 arm64 i386
+Codename: stable
+Components: main
+Date: Mon, 14 Dec 2026 07:24:52 +0000
+Description: Total Size column for GNOME Files
+Label: show-folder-size-nautilus
+Origin: show-folder-size-nautilus
+Suite: stable
+MD5Sum:
+ df397547d8f19556f32b6ec534c56637              236 Release
+ e0e75164da17456daee1c690f1b4b46d             2143 main/binary-all/Packages
+ 591716babeb43b0f06de8d79239c7644             1150 main/binary-all/Packages.gz
+ e0e75164da17456daee1c690f1b4b46d             2143 main/binary-amd64/Packages
+ 591716babeb43b0f06de8d79239c7644             1150 main/binary-amd64/Packages.gz
+ e0e75164da17456daee1c690f1b4b46d             2143 main/binary-arm64/Packages
+ 591716babeb43b0f06de8d79239c7644             1150 main/binary-arm64/Packages.gz
+ e0e75164da17456daee1c690f1b4b46d             2143 main/binary-i386/Packages
+ 591716babeb43b0f06de8d79239c7644             1150 main/binary-i386/Packages.gz
+SHA1:
+ 0d91df98f9a6e3ed2c9ae2abd6740300370683d1              236 Release
+ 2132cac90373bf006b9ed850a6fc94739591a02d             2143 main/binary-all/Packages
+ ce51a7451556584b711d04b9724f8d699b9a1aee             1150 main/binary-all/Packages.gz
+ 2132cac90373bf006b9ed850a6fc94739591a02d             2143 main/binary-amd64/Packages
+ ce51a7451556584b711d04b9724f8d699b9a1aee             1150 main/binary-amd64/Packages.gz
+ 2132cac90373bf006b9ed850a6fc94739591a02d             2143 main/binary-arm64/Packages
+ ce51a7451556584b711d04b9724f8d699b9a1aee             1150 main/binary-arm64/Packages.gz
+ 2132cac90373bf006b9ed850a6fc94739591a02d             2143 main/binary-i386/Packages
+ ce51a7451556584b711d04b9724f8d699b9a1aee             1150 main/binary-i386/Packages.gz
+SHA256:
+ 04e3e9b327f3dbd9853092638c147d0e7736eebd3919821a798203dcf343ed4a              236 Release
+ e69bfb949a16ee6921238a0077500a425f44a1b7208a0379c7862f77ffcb28e9             2143 main/binary-all/Packages
+ 783ee3ae4e3ec4c51b777811491feb196fe6e5de8f80b988d5e98638932817dc             1150 main/binary-all/Packages.gz
+ e69bfb949a16ee6921238a0077500a425f44a1b7208a0379c7862f77ffcb28e9             2143 main/binary-amd64/Packages
+ 783ee3ae4e3ec4c51b777811491feb196fe6e5de8f80b988d5e98638932817dc             1150 main/binary-amd64/Packages.gz
+ e69bfb949a16ee6921238a0077500a425f44a1b7208a0379c7862f77ffcb28e9             2143 main/binary-arm64/Packages
+ 783ee3ae4e3ec4c51b777811491feb196fe6e5de8f80b988d5e98638932817dc             1150 main/binary-arm64/Packages.gz
+ e69bfb949a16ee6921238a0077500a425f44a1b7208a0379c7862f77ffcb28e9             2143 main/binary-i386/Packages
+ 783ee3ae4e3ec4c51b777811491feb196fe6e5de8f80b988d5e98638932817dc             1150 main/binary-i386/Packages.gz
+SHA512:
+ 66065c174a89e3a62988f9b37c631c8dfe49a9c7c06a04e19ced7c3c7baeb182c3da8450dc45758ded85bda0a7bcb47e4cd8e10a6f6521623a5626f9b064616a              236 Release
+ 203739cfd1cc94a42056d88d3403cc9a06e4c921b1f36c6e39b7e6e8e937908d228087f004aa241dd7226b269351bfac8f78e5ed9341853804c84af90e6af82a             2143 main/binary-all/Packages
+ 504a240f9d90c8ea9fb82f7b42f1b02ea5a91437c84ddfc4bba0857112d6c7a856e053806e7bd0f6de5c5e9fcdd6d976ed888da8d16e54725a4f4ad5669b2220             1150 main/binary-all/Packages.gz
+ 203739cfd1cc94a42056d88d3403cc9a06e4c921b1f36c6e39b7e6e8e937908d228087f004aa241dd7226b269351bfac8f78e5ed9341853804c84af90e6af82a             2143 main/binary-amd64/Packages
+ 504a240f9d90c8ea9fb82f7b42f1b02ea5a91437c84ddfc4bba0857112d6c7a856e053806e7bd0f6de5c5e9fcdd6d976ed888da8d16e54725a4f4ad5669b2220             1150 main/binary-amd64/Packages.gz
+ 203739cfd1cc94a42056d88d3403cc9a06e4c921b1f36c6e39b7e6e8e937908d228087f004aa241dd7226b269351bfac8f78e5ed9341853804c84af90e6af82a             2143 main/binary-arm64/Packages
+ 504a240f9d90c8ea9fb82f7b42f1b02ea5a91437c84ddfc4bba0857112d6c7a856e053806e7bd0f6de5c5e9fcdd6d976ed888da8d16e54725a4f4ad5669b2220             1150 main/binary-arm64/Packages.gz
+ 203739cfd1cc94a42056d88d3403cc9a06e4c921b1f36c6e39b7e6e8e937908d228087f004aa241dd7226b269351bfac8f78e5ed9341853804c84af90e6af82a             2143 main/binary-i386/Packages
+ 504a240f9d90c8ea9fb82f7b42f1b02ea5a91437c84ddfc4bba0857112d6c7a856e053806e7bd0f6de5c5e9fcdd6d976ed888da8d16e54725a4f4ad5669b2220             1150 main/binary-i386/Packages.gz
