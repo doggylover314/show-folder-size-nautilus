@@ -1,0 +1,43 @@
+From 0b80ecb2a2ca09b254aa7b7e0f953fe36e073ce5 Mon Sep 17 00:00:00 2001
+From: show-folder-size-nautilus <doggylover314@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 07:13:01 +0000
+Subject: [PATCH 4/4] Folder size: allow counting at any depth
+
+The 'up to N levels deep' spin box goes down to 0, shown as 'any depth',
+meaning no limit. Default unchanged (10).
+---
+ src/settings/dolphin_contentdisplaysettings.kcfg | 2 +-
+ src/settings/viewmodes/contentdisplaytab.cpp     | 4 +++-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/settings/dolphin_contentdisplaysettings.kcfg b/src/settings/dolphin_contentdisplaysettings.kcfg
+index 6e8f8e9..f7caad7 100644
+--- a/src/settings/dolphin_contentdisplaysettings.kcfg
++++ b/src/settings/dolphin_contentdisplaysettings.kcfg
+@@ -22,7 +22,7 @@
+             <default>ContentCount</default>
+         </entry>
+         <entry name="RecursiveDirectorySizeLimit" type="UInt">
+-            <label>Recursive directory size limit</label>
++            <label>Recursive directory size limit, 0 for none</label>
+             <default>10</default>
+         </entry>
+         <entry name="UseShortRelativeDates" type="Bool">
+diff --git a/src/settings/viewmodes/contentdisplaytab.cpp b/src/settings/viewmodes/contentdisplaytab.cpp
+index 747c3ff..81962df 100644
+--- a/src/settings/viewmodes/contentdisplaytab.cpp
++++ b/src/settings/viewmodes/contentdisplaytab.cpp
+@@ -63,7 +63,9 @@ ContentDisplayTab::ContentDisplayTab(QWidget *parent)
+     connect(m_recursiveDirectorySizeLimit, &QSpinBox::valueChanged, this, [this](int value) {
+         m_recursiveDirectorySizeLimit->setSuffix(i18np(" level deep", " levels deep", value));
+     });
+-    m_recursiveDirectorySizeLimit->setRange(1, 20);
++    m_recursiveDirectorySizeLimit->setRange(0, 20);
++    // 0, the minimum, is "no limit": shown as this text instead of a number.
++    m_recursiveDirectorySizeLimit->setSpecialValueText(i18nc("@item:inrange folder size depth", "any depth"));
+     m_recursiveDirectorySizeLimit->setSingleStep(1);
+ 
+     QHBoxLayout *contentsSizeLayout = new QHBoxLayout();
+-- 
+2.43.0
+

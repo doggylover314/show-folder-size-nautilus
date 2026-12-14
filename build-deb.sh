@@ -144,6 +144,11 @@ install -m 0644 "${HERE}/LICENSE" "${BUILD}/usr/share/doc/${PKG}/copyright"
 gzip -9cn "${HERE}/CHANGELOG.md" > "${BUILD}/usr/share/doc/${PKG}/changelog.gz"
 chmod 0644 "${BUILD}/usr/share/doc/${PKG}/changelog.gz"
 
+# "python3-nautilus | dolphin": on a KDE system Dolphin is already there, so
+# apt is satisfied and installs nothing from GNOME. It never names nautilus
+# itself. The patched Dolphin is Fedora-only for now; a .deb on KDE just
+# leaves Dolphin as it is.
+#
 # The GTK4 and libadwaita typelibs moved from Depends to Recommends, and the
 # nautilus (>= 43) floor is gone. Only the setup window needs GTK4; the
 # extension and the indexer do not, and the extension picks whichever
@@ -167,7 +172,7 @@ Version: ${VERSION}
 Section: gnome
 Priority: optional
 Architecture: ${ARCH}
-Depends: python3 (>= 3.8), python3-nautilus, python3-gi, nautilus, debconf (>= 0.5) | debconf-2.0
+Depends: python3 (>= 3.8), python3-nautilus | dolphin, python3-gi, debconf (>= 0.5) | debconf-2.0
 Recommends: gir1.2-gtk-4.0, gir1.2-adw-1
 Conflicts: nautilus-total-size
 Replaces: nautilus-total-size

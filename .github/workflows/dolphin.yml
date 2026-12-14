@@ -1,0 +1,102 @@
+# Builds Fedora's Dolphin with dolphin/show-folder-size.patch, for KDE users.
+#
+# Once a day, and whenever the patch changes, this asks each Fedora release
+# which Dolphin it ships now.  If there is no patched build of that exact
+# version yet, it builds one in a container of that release, signs it, puts
+# it on the "dolphin-fedora-<N>" pre-release, and re-runs the Release
+# workflow so the dnf repository picks it up.
+#
+# Until a new Fedora Dolphin has been rebuilt here, Fedora's build is newer
+# and wins, so KDE users run stock Dolphin for at most about a day: never a
+# broken one.  If the patch stops applying, this fails and says so, and
+# nothing is published.
+
+name: Dolphin
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  push:
+    branches: [main]
+    paths:
+      - dolphin/**
+      - .github/workflows/dolphin.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write     # the dolphin-fedora-<N> releases
+  actions: write      # start the Release workflow
+
+concurrency:
+  group: dolphin
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: ["45"]
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
+    env:
+      TAG: dolphin-fedora-${{ matrix.fedora }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Tools
+        run: dnf -y --setopt=install_weak_deps=False install git gh gnupg2 rpm-sign cpio python3 >/dev/null
+
+      - uses: actions/checkout@v4
+
+      - name: Which Dolphin Fedora ships now
+        id: want
+        run: |
+          version="$(dnf repoquery -q --latest-limit 1 --qf '%{version}-%{release}\n' dolphin.x86_64 | head -1)"
+          [ -n "$version" ] || { echo "::error::no dolphin in Fedora ${{ matrix.fedora }}"; exit 1; }
+          build="$version.sfs$(cat dolphin/PATCH_REVISION)"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "Fedora ${{ matrix.fedora }} ships dolphin $version; want $build"
+
+      - name: Already built?
+        id: have
+        env:
+          BUILD: ${{ steps.want.outputs.build }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null \
+              | grep -qF "dolphin-libs-$BUILD."; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            echo "$BUILD is already published"
+          fi
+
+      - name: Build
+        if: steps.have.outputs.skip != '1'
+        run: dolphin/build-dolphin.sh out
+
+      - name: Publish
+        if: steps.have.outputs.skip != '1'
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          BUILD: ${{ steps.want.outputs.build }}
+        run: |
+          [ -n "$SIGNING_KEY" ] || { echo "::error::No SIGNING_KEY secret."; exit 1; }
+          printf '%s\n' "$SIGNING_KEY" | gpg --batch --import
+          fpr="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
+          rpmsign --define "_gpg_name $fpr" --addsign out/*.rpm
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Dolphin for Fedora ${{ matrix.fedora }} (KDE)" \
+              --notes "Fedora's Dolphin with faster folder sizes. Installed automatically on Fedora KDE once show-folder-size-nautilus is installed; there is nothing to download here."
+          fi
+          # One build per release: drop the previous one's files first.
+          for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name'); do
+            gh release delete-asset "$TAG" "$asset" -y
+          done
+          gh release upload "$TAG" out/*.rpm
+          gh release edit "$TAG" --notes "Fedora's Dolphin $BUILD with faster folder sizes. Installed automatically on Fedora KDE once show-folder-size-nautilus is installed; there is nothing to download here."
+
+      - name: Republish the dnf repository
+        if: steps.have.outputs.skip != '1'
+        run: gh workflow run release.yml --ref main

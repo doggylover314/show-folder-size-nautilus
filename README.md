@@ -8,7 +8,9 @@ Sizes are computed on background threads and cached on disk, so browsing never
 blocks and a folder measured once stays instant across restarts. While a
 folder is being measured the column reads `Calculating...`.
 
-> **Status: v1.1.3.** Install the `.deb` or the `.rpm` by double-clicking it,
+> **Status: v1.2.0.** On Fedora KDE the same `.rpm` speeds up Dolphin's own
+> folder sizes instead; see [KDE (Dolphin)](#kde-dolphin).
+> Install the `.deb` or the `.rpm` by double-clicking it,
 > run `nautilus -q`, and the column is there — it enables itself on first
 > load. Measurement uses the same GIO call as Nautilus' Properties window, and
 > sizes are formatted exactly like the built-in Size column. **Clicking the
@@ -23,7 +25,7 @@ folder is being measured the column reads `Calculating...`.
 
 | | |
 |---|---|
-| Nautilus | 3.x – 50. The extension asks which `libnautilus-extension` ABI is installed (3.0, 4.0 or 4.1) and uses the newest, so it is not pinned to one |
+| Nautilus | 3.x – 51. The extension asks which `libnautilus-extension` ABI is installed (3.0, 4.0 or 4.1) and uses the newest, so it is not pinned to one |
 | Package | `nautilus-python`, installed for you by the `.deb`, the `.rpm` and `install.sh`. By hand it is `python3-nautilus` on Debian, Ubuntu and openSUSE, `nautilus-python` on Fedora and Arch |
 | Python | 3.8+, stdlib only |
 | Dependencies | none beyond PyGObject, which nautilus-python already pulls in |
@@ -135,6 +137,8 @@ nautilus -q
 ```
 
 `install.sh` installs `nautilus-python` if it is missing, then copies one file.
+It never installs Nautilus itself: without Nautilus (on KDE, say) it stops
+and says so.
 It either finishes the job or stops with an error; it will not leave the
 extension sitting on disk unable to load. `--skip-deps` copies the file and
 touches nothing else.
@@ -152,6 +156,77 @@ That one really is just a copy, so `nautilus-python` has to be there already.
 
 Full instructions, distro package names and troubleshooting:
 **[INSTALL.md](INSTALL.md)**.
+
+## KDE (Dolphin)
+
+Dolphin can't take an extension column, but it already has its own recursive
+folder sizes (**Configure Dolphin → View → Content Display → Folder size**).
+This project measured Dolphin's method against its own and ours was faster,
+so on Fedora KDE the package swaps in a Dolphin build that uses ours.
+
+**Install:** download the same `.rpm` and open it, then run
+`sudo dnf upgrade --refresh` and restart Dolphin. Discover should also offer
+the Dolphin update with your other updates, but only dnf has been tested.
+The update comes from this project's repository, which the `.rpm` adds;
+it can't be part of the first install because that repository isn't there
+yet when the file is opened.
+
+**What changes in Dolphin.** The Size column shows each folder's total size
+instead of an item count, with no depth limit.
+
+| | Stock Dolphin | Patched |
+|---|---|---|
+| Folders measured at once | 1 | 4 |
+| How each folder is walked | `fts` | `openat` + `fstatat`, as GIO does |
+| Depth limit | 10 levels by default, 20 at most | none by default ("any depth" in settings) |
+| Hidden files | left out unless shown | always counted; the size is what is on disk |
+| After restarting Dolphin | everything counted again before any size shows | last known sizes shown at once, then re-checked |
+| Default folder size display | item count | total size |
+
+Measured on the same machine, same files, medians of 5 runs, with the files
+already in memory (the disk cache could not be flushed in the test
+environment, so a slow hard drive may gain less from 4 threads):
+
+| | Stock Dolphin | Patched |
+|---|---|---|
+| `/usr/share`, 204 folders | 0.054 s | 0.024 s |
+| 40 folders, 400,000 files | 0.630 s | 0.136 s |
+
+Both gave identical totals. With its default settings, stock Dolphin
+undercounted 7 of those 40 folders (8.5 MB missed) because of the depth limit.
+
+**Safety rules, enforced by the packages themselves:**
+
+- **Nothing from GNOME on KDE.** The `.rpm` asks for `nautilus-python` only
+  if Nautilus is already installed (`Requires: (nautilus-python if
+  nautilus)`), and the GTK libraries for the setup window the same way. On a
+  KDE system without Nautilus it installs this package and nothing else.
+  The `.deb` depends on `python3-nautilus | dolphin`, so apt is satisfied by
+  Dolphin and installs nothing either. `install.sh` stops on a machine
+  without Nautilus.
+- **No patched Dolphin on GNOME.** The patched build declares `Conflicts:
+  gnome-shell`, so on a GNOME desktop dnf keeps Fedora's Dolphin, even if
+  Dolphin is installed there. (dnf mentions it skipped the update each time.)
+- **The repository can only supply Dolphin.** Its section in the `.repo`
+  file has `includepkgs=dolphin,dolphin-libs,dolphin-devel`.
+- **Fedora's updates are never blocked.** The patched build is Fedora's own
+  Dolphin with `.sfs1` added to its release, so it sorts just above the build
+  it replaces. When Fedora updates Dolphin, Fedora's version is newer and
+  installs as normal; a daily job rebuilds the patch on top of it and the
+  patched one follows within about a day. If the patch ever stops applying,
+  that job fails and nothing is published, so you stay on Fedora's Dolphin.
+
+**Going back to stock Dolphin:** set `enabled=0` in the
+`[show-folder-size-nautilus-dolphin]` section of
+`/etc/yum.repos.d/show-folder-size-nautilus.repo`, then
+`sudo dnf distro-sync dolphin dolphin-libs`. Removing the package also stops
+patched updates, and Fedora's next Dolphin update replaces the patched one.
+
+**Limits.** Fedora only: there is no patched Dolphin for Kubuntu or other
+`.deb` systems, where the `.deb` leaves Dolphin as it is. The patch and its
+build script are in [`dolphin/`](dolphin/). The patch is GPL-2.0-or-later,
+like Dolphin, unlike the rest of this repository. It is written to be
+submitted to KDE; see [`dolphin/UPSTREAM.md`](dolphin/UPSTREAM.md).
 
 ## Publishing a release
 
@@ -623,6 +698,7 @@ not pinned to any of them:
 | 3.x – 42 | 3.0 | `libnautilus-extension.so.1` | Registration tested, desktop untested |
 | 43 – 48 | 4.0 | `libnautilus-extension.so.4` | **Fully tested** — developed against 46.4 |
 | 49 – 50 | 4.1 | `libnautilus-extension.so.4` | Registration tested, desktop untested |
+| 51 | 4.1 | `libnautilus-extension.so.4` | **Tested** — Nautilus 51.2 on Fedora 45: column, sizes and sorting checked on screen |
 
 **What was actually verified, precisely.** Two things, and it is worth keeping
 them apart:
@@ -638,9 +714,11 @@ them apart:
    subclassing the same two interfaces, instantiating the provider, and
    calling `get_columns()`. Everything passed on both.
 
-**What it does not mean.** Neither of those is a running file manager. Only
-Nautilus 46.4 has been used as a desktop, so nobody has yet *watched the
-column appear* on a 3.0 or 4.1 machine. Measurement, caching and delivery are
+**What it does not mean.** Neither of those is a running file manager.
+Nautilus 46.4 has been used as a desktop, and Nautilus 51.2 was run in a
+Fedora 45 system (installed from the `.rpm` with dnf, sizes and sorting
+checked on screen), but nobody has yet *watched the column appear* on a 3.0
+machine or on Nautilus 49–50. Measurement, caching and delivery are
 version-independent code and are exercised on every run here, but "the
 provider registers without error" is a weaker claim than "it works", and the
 table says so. If you are on one of those releases, a report either way is

@@ -10,3 +10,5 @@ Terminal=false
 Categories=GNOME;GTK;Settings;
 Keywords=folder;size;disk;usage;nautilus;files;column;cache;index;
 StartupNotify=true
+# Sets up the Nautilus column, so there is nothing for it to do on KDE.
+NotShowIn=KDE;

@@ -46,7 +46,7 @@
 # build-rpm.sh REFUSES TO BUILD if the two disagree, the same way it refuses
 # on a stale version in the AppStream metainfo.  A version that is only
 # checked when somebody looks at it is a version that will be wrong.
-%global upstream_version 1.1.3
+%global upstream_version 1.2.0
 
 Name:           show-folder-size-nautilus
 Version:        %{?_version}%{!?_version:%{upstream_version}}
@@ -62,12 +62,12 @@ BuildArch:      noarch
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 
-# nautilus-python is the whole reason this loads at all, and it pulls in
-# python3-gobject-base and nautilus-extensions itself.  Naming nautilus as
-# well is deliberate: the extension is useless without a file manager to run
-# inside, and show-folder-size-setup reads Nautilus' own GSettings schema.
-Requires:       nautilus
-Requires:       nautilus-python
+# Never pull in a file manager.  nautilus-python only if Nautilus is already
+# there: on a KDE system without Nautilus this installs nothing from GNOME,
+# and Dolphin gets the patched build from this package's repository instead
+# (see dolphin/ in the source tree).  A rich dependency, so it is decided by
+# what is installed, not by guessing the desktop from inside a transaction.
+Requires:       (nautilus-python if nautilus)
 Requires:       python3 >= 3.8
 Requires:       python3-gobject-base
 
@@ -75,8 +75,11 @@ Requires:       python3-gobject-base
 # indexer do not, so these are not hard requirements -- a machine without them
 # still gets a working column, and the window exits with a message naming
 # what to install rather than a typelib traceback.
-Recommends:     gtk4
-Recommends:     libadwaita
+#
+# Only with Nautilus, like nautilus-python: on KDE the setup window has
+# nothing to set up, so a KDE system gets no GNOME toolkit from this either.
+Recommends:     (gtk4 if nautilus)
+Recommends:     (libadwaita if nautilus)
 
 %description
 Adds an optional "Total Size" column to the GNOME Files (Nautilus) list view
@@ -172,6 +175,10 @@ chmod 0644 %{buildroot}%{_sysconfdir}/%{name}.conf
 install -Dpm 0644 repo-key.asc \
     %{buildroot}%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-%{name}
 install -d %{buildroot}%{_sysconfdir}/yum.repos.d
+# The second section is Dolphin with faster folder sizes, built per Fedora
+# release.  It can only ever supply Dolphin's own packages (includepkgs),
+# those builds conflict with gnome-shell so a GNOME desktop never takes
+# them, and a Fedora release with no build yet is skipped, not an error.
 cat > %{buildroot}%{_sysconfdir}/yum.repos.d/%{name}.repo <<EOF
 [%{name}]
 name=Total Size column for GNOME Files
@@ -180,6 +187,17 @@ enabled=1
 gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file://%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-%{name}
+metadata_expire=6h
+
+[%{name}-dolphin]
+name=Faster folder sizes for Dolphin (KDE)
+baseurl=%{_repo_url}/rpm/dolphin/fedora-\$releasever/\$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file://%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-%{name}
+includepkgs=dolphin,dolphin-libs,dolphin-devel
+skip_if_unavailable=1
 metadata_expire=6h
 EOF
 %endif
@@ -236,6 +254,10 @@ fi
 %endif
 
 %changelog
+* Mon Dec 14 2026 doggylover314 <doggylover314@users.noreply.github.com> - 1.2.0-1
+- Never pull in Nautilus: nautilus-python and GTK only if Nautilus is installed.
+- Add the repository for the patched Dolphin used on KDE.
+
 * Sun Nov 15 2026 doggylover314 <doggylover314@users.noreply.github.com> - 1.1.3-1
 - Re-check saved folder totals, so deletions are no longer missed.
 

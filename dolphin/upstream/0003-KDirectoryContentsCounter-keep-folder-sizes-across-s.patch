@@ -1,0 +1,291 @@
+From 7653383bc5ce30ad44438bd533045ecccd5e118c Mon Sep 17 00:00:00 2001
+From: show-folder-size-nautilus <doggylover314@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 07:13:01 +0000
+Subject: [PATCH 3/4] KDirectoryContentsCounter: keep folder sizes across
+ sessions
+
+Save measured sizes to $XDG_CACHE_HOME/dolphin/folder-sizes (QDataStream,
+written with QSaveFile ten seconds after the last change and on quit, at most
+50,000 entries, least recently used dropped first).
+
+A saved size is shown as soon as its folder appears and the folder is then
+counted again: it is never trusted on the strength of the folder's mtime,
+which does not change when something deeper inside the folder does.
+
+A folder that cannot be read now reports size -1: an empty cell, which is
+how Dolphin already shows remote folders, and like them it sorts as
+largest. Before, it kept the 0 that resetSizeData() sets and showed 0 B; with
+a saved size it would have gone on showing that size.
+---
+ .../private/kdirectorycontentscounter.cpp     | 163 +++++++++++++++++-
+ .../kdirectorycontentscounterworker.cpp       |  16 +-
+ 2 files changed, 174 insertions(+), 5 deletions(-)
+
+diff --git a/src/kitemviews/private/kdirectorycontentscounter.cpp b/src/kitemviews/private/kdirectorycontentscounter.cpp
+index 863a568..3140825 100644
+--- a/src/kitemviews/private/kdirectorycontentscounter.cpp
++++ b/src/kitemviews/private/kdirectorycontentscounter.cpp
+@@ -11,9 +11,16 @@
+ 
+ #include <KDirWatch>
+ 
++#include <QCoreApplication>
++#include <QDataStream>
++#include <QDateTime>
+ #include <QDir>
++#include <QFile>
+ #include <QFileInfo>
++#include <QSaveFile>
++#include <QStandardPaths>
+ #include <QThread>
++#include <QTimer>
+ 
+ #include <algorithm>
+ #include <vector>
+@@ -78,6 +85,142 @@ private:
+     QHash<QString, cacheData> m_cache;
+ };
+ 
++/**
++ * Sizes measured in earlier sessions, kept on disk.
++ *
++ * A known size is shown the moment its folder appears instead of after a
++ * full re-count, and the folder is then measured again anyway.  It is never
++ * trusted for the rest of the session on the strength of the folder's mtime:
++ * that only changes when the folder's own entries do, not when something
++ * deeper inside it is added or deleted.
++ */
++class DiskCache
++{
++public:
++    struct Entry {
++        int count = -1;
++        long long size = -1;
++        qint64 used = 0;
++    };
++
++    DiskCache()
++        : m_path(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/dolphin/folder-sizes"))
++    {
++        load();
++        m_timer.setSingleShot(true);
++        m_timer.setInterval(SaveDelayMs);
++        QObject::connect(&m_timer, &QTimer::timeout, [this]() {
++            save();
++        });
++        if (auto *app = QCoreApplication::instance()) {
++            QObject::connect(app, &QCoreApplication::aboutToQuit, [this]() {
++                save();
++            });
++        }
++    }
++
++    bool value(const QString &key, Entry *out) const
++    {
++        const auto it = m_entries.constFind(key);
++        if (it == m_entries.cend()) {
++            return false;
++        }
++        *out = *it;
++        return true;
++    }
++
++    void insert(const QString &key, int count, long long size)
++    {
++        Entry &entry = m_entries[key];
++        const bool changed = entry.count != count || entry.size != size;
++        entry.count = count;
++        entry.size = size;
++        entry.used = QDateTime::currentSecsSinceEpoch();
++        if (changed) {
++            m_dirty = true;
++            m_timer.start();
++        }
++    }
++
++    void save()
++    {
++        if (!m_dirty) {
++            return;
++        }
++        m_dirty = false;
++
++        // Bounded: keep the most recently used entries.
++        if (m_entries.size() > MaxEntries) {
++            std::vector<qint64> used;
++            used.reserve(m_entries.size());
++            for (const Entry &entry : std::as_const(m_entries)) {
++                used.push_back(entry.used);
++            }
++            std::nth_element(used.begin(), used.end() - MaxEntries, used.end());
++            const qint64 cutoff = *(used.end() - MaxEntries);
++            for (auto it = m_entries.begin(); it != m_entries.end();) {
++                it = it->used < cutoff ? m_entries.erase(it) : std::next(it);
++            }
++        }
++
++        QDir().mkpath(QFileInfo(m_path).absolutePath());
++        QSaveFile file(m_path);
++        if (!file.open(QIODevice::WriteOnly)) {
++            return;
++        }
++        QDataStream out(&file);
++        out.setVersion(QDataStream::Qt_6_0);
++        out << Magic << Version << qint64(m_entries.size());
++        for (auto it = m_entries.cbegin(); it != m_entries.cend(); ++it) {
++            out << it.key() << qint32(it->count) << qint64(it->size) << qint64(it->used);
++        }
++        if (out.status() != QDataStream::Ok || !file.commit()) {
++            m_dirty = true; // try again with the next save
++        }
++    }
++
++private:
++    void load()
++    {
++        QFile file(m_path);
++        if (!file.open(QIODevice::ReadOnly)) {
++            return;
++        }
++        QDataStream in(&file);
++        in.setVersion(QDataStream::Qt_6_0);
++        quint32 magic = 0;
++        quint32 version = 0;
++        qint64 entries = 0;
++        in >> magic >> version >> entries;
++        if (in.status() != QDataStream::Ok || magic != Magic || version != Version || entries < 0 || entries > MaxEntries) {
++            return; // not ours, or another version: start empty
++        }
++        m_entries.reserve(entries);
++        for (qint64 i = 0; i < entries; ++i) {
++            QString key;
++            qint32 count;
++            qint64 size;
++            qint64 used;
++            in >> key >> count >> size >> used;
++            if (in.status() != QDataStream::Ok) {
++                m_entries.clear(); // truncated or corrupt: none of it is trusted
++                return;
++            }
++            m_entries.insert(key, {count, size, used});
++        }
++    }
++
++    static constexpr quint32 Magic = 0x44465a31; // "DFZ1"
++    static constexpr quint32 Version = 1;
++    static constexpr qsizetype MaxEntries = 50000;
++    static constexpr int SaveDelayMs = 10000;
++
++    QString m_path;
++    QHash<QString, Entry> m_entries;
++    QTimer m_timer;
++    bool m_dirty = false;
++};
++
+ /**
+  * The counting threads, shared by every view.
+  *
+@@ -103,6 +246,7 @@ struct WorkerPool {
+ 
+ /// cache of directory counting result
+ static LocalCache *s_cache;
++static DiskCache *s_diskCache;
+ static WorkerPool *s_pool;
+ static QObject *s_poolContext;
+ 
+@@ -121,6 +265,9 @@ KDirectoryContentsCounter::KDirectoryContentsCounter(KFileItemModel *model, QObj
+     if (s_cache == nullptr) {
+         s_cache = new LocalCache();
+     }
++    if (s_diskCache == nullptr) {
++        s_diskCache = new DiskCache();
++    }
+ 
+     if (!s_pool) {
+         s_pool = new WorkerPool();
+@@ -172,6 +319,7 @@ void KDirectoryContentsCounter::slotResult(const QString &path, int count, long
+ 
+     // update cache or overwrite value
+     s_cache->insert(resolvedPath, {count, size, true}, inserted);
++    s_diskCache->insert(resolvedPath, count, size);
+ 
+     // sends the results
+     Q_EMIT result(path, count, size);
+@@ -180,10 +328,12 @@ void KDirectoryContentsCounter::slotResult(const QString &path, int count, long
+ void KDirectoryContentsCounter::slotIntermediateResult(const QString &path, int count, long long size)
+ {
+     // A partial total only helps when there is nothing better to show.  For a
+-    // folder whose size is already known, it would make the size drop and climb back while it is re-counted,
++    // folder whose size is already known, from this session or an earlier
++    // one, it would make the size drop and climb back while it is re-counted,
+     // and in a view sorted by size send the row to the far end and back.
+     const QString resolvedPath = QFileInfo(path).canonicalFilePath();
+-    if (s_cache->value(resolvedPath)) {
++    DiskCache::Entry known;
++    if (s_cache->value(resolvedPath) || s_diskCache->value(resolvedPath, &known)) {
+         return;
+     }
+     Q_EMIT result(path, count, size);
+@@ -349,7 +499,14 @@ void KDirectoryContentsCounter::scanDirectory(const QString &path, PathCountPrio
+         return;
+     }
+ 
+-    enqueuePathScanning(path, pair, priority);
++    // Measured in an earlier session: show that now, and count it again.
++    DiskCache::Entry known;
++    const bool knownFromDisk = !pair && s_diskCache->value(resolvedPath, &known);
++    if (knownFromDisk) {
++        Q_EMIT result(path, known.count, known.size);
++    }
++
++    enqueuePathScanning(path, pair || knownFromDisk, priority);
+     scheduleNext();
+ }
+ 
+diff --git a/src/kitemviews/private/kdirectorycontentscounterworker.cpp b/src/kitemviews/private/kdirectorycontentscounterworker.cpp
+index ff82d9f..4b4021c 100644
+--- a/src/kitemviews/private/kdirectorycontentscounterworker.cpp
++++ b/src/kitemviews/private/kdirectorycontentscounterworker.cpp
+@@ -57,9 +57,19 @@ void KDirectoryContentsCounterWorker::walkDir(const QString &dirPath, bool count
+         uint level;
+     };
+ 
++    // A folder that cannot be read reports an unknown size (-1), rather than
++    // nothing: otherwise a size saved while it was readable would go on
++    // being shown for it indefinitely.
++    const auto unreadable = [this, &dirPath]() {
++        if (!m_stopping) {
++            Q_EMIT result(dirPath, -1, -1);
++        }
++    };
++
+     const QByteArray root = QFile::encodeName(dirPath);
+     struct stat rootInfo;
+     if (::stat(root.constData(), &rootInfo) != 0 || !S_ISDIR(rootInfo.st_mode)) {
++        unreadable();
+         return;
+     }
+ 
+@@ -80,7 +90,8 @@ void KDirectoryContentsCounterWorker::walkDir(const QString &dirPath, bool count
+         const int fd = ::open(current.path.constData(), flags);
+         if (fd < 0) {
+             if (current.level == 0) {
+-                return; // cannot read the folder itself: no result, as before
++                unreadable();
++                return;
+             }
+             continue; // an unreadable subfolder is skipped, not fatal
+         }
+@@ -88,7 +99,8 @@ void KDirectoryContentsCounterWorker::walkDir(const QString &dirPath, bool count
+         if (!dir) {
+             ::close(fd);
+             if (current.level == 0) {
+-                return; // cannot read the folder itself: no result, as before
++                unreadable();
++                return;
+             }
+             continue;
+         }
+-- 
+2.43.0
+

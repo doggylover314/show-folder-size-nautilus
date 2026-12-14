@@ -7,6 +7,9 @@ Exec=/usr/bin/show-folder-size-index --autostart
 Terminal=false
 NoDisplay=true
 X-GNOME-Autostart-enabled=true
+# Fills the Nautilus column's cache. Dolphin keeps its own, so on KDE this
+# would only spend disk time at login.
+NotShowIn=KDE;
 
 # Installed to /etc/xdg/autostart, so it applies to every account on the
 # machine. Individual users switch it off in "Folder Size Setup", which writes

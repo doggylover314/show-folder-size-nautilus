@@ -4,6 +4,23 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-14
+
+### Added
+- **KDE support (Fedora).** On Fedora KDE the `.rpm` installs a patched
+  Dolphin whose folder sizes use this project's method: 4 folders at once,
+  no depth limit, sizes kept across restarts. 4.6x faster than stock Dolphin
+  on a 400,000-file test tree, same totals.
+- Daily build of the patched Dolphin against Fedora's current one.
+- Fedora 45 / Nautilus 51 tested.
+
+### Changed
+- The packages never install Nautilus. `nautilus-python` (and GTK for the
+  setup window) only come in if Nautilus is already there.
+- `install.sh` stops on a system without Nautilus instead of installing it.
+- The patched Dolphin can't install on a GNOME desktop (`Conflicts:
+  gnome-shell`).
+
 ## [1.1.3] - 2026-11-15
 
 ### Fixed

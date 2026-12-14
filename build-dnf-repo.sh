@@ -146,6 +146,17 @@ gpgcheck=1
 repo_gpgcheck=1
 gpgkey=${BASE_URL}/${KEYFILE}
 metadata_expire=6h
+
+[${REPO_ID}-dolphin]
+name=Faster folder sizes for Dolphin (KDE)
+baseurl=${BASE_URL}/dolphin/fedora-\$releasever/\$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=${BASE_URL}/${KEYFILE}
+includepkgs=dolphin,dolphin-libs,dolphin-devel
+skip_if_unavailable=1
+metadata_expire=6h
 EOF
 
 # GitHub Pages runs Jekyll by default, which silently omits directories that

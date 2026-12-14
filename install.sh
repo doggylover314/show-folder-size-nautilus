@@ -132,6 +132,15 @@ install_loader() {
         "Or use --skip-deps to copy the extension anyway."
 }
 
+# This script installs a Nautilus extension and nothing else. It never
+# installs Nautilus, so on KDE (Dolphin, no Nautilus) it stops here rather
+# than pulling in a second file manager through nautilus-python.
+command -v nautilus >/dev/null 2>&1 || [[ "${SKIP_DEPS}" -eq 1 ]] || die \
+    "GNOME Files (Nautilus) is not installed, so there is nothing to add to." \
+    "This script never installs Nautilus." \
+    "On Fedora KDE, install the .rpm instead: it speeds up Dolphin's own" \
+    "folder sizes. Or use --skip-deps to copy the extension anyway."
+
 if loader_present; then
     step "nautilus-python is already installed"
 elif [[ "${SKIP_DEPS}" -eq 1 ]]; then

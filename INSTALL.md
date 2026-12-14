@@ -8,6 +8,10 @@ Software opens, you press Install, and afterwards you run `nautilus -q`. The
 Total Size column turns itself on the first time the extension loads — there
 is nothing to tick.
 
+On **Fedora KDE** the same `.rpm` does not add Nautilus. It installs a
+faster Dolphin instead, with your next `sudo dnf upgrade --refresh`; see
+[KDE (Dolphin)](README.md#kde-dolphin).
+
 Everything below is for installing without a package, or for changing what
 the defaults gave you.
 
@@ -16,7 +20,7 @@ the defaults gave you.
 **Debian, Ubuntu, Mint, Pop!\_OS:**
 
 ```bash
-sudo apt install ./show-folder-size-nautilus_1.1.3_all.deb
+sudo apt install ./show-folder-size-nautilus_1.2.0_all.deb
 nautilus -q
 ```
 
@@ -43,7 +47,7 @@ the command line.
 **Fedora Workstation:**
 
 ```bash
-sudo dnf install ./show-folder-size-nautilus-1.1.3-1.noarch.rpm
+sudo dnf install ./show-folder-size-nautilus-1.2.0-1.noarch.rpm
 nautilus -q
 ```
 
@@ -64,10 +68,9 @@ sudo dnf install dist/show-folder-size-nautilus-*.noarch.rpm
 `build-rpm.sh` also runs on Debian and Ubuntu (`sudo apt install rpm`), since
 the package is `noarch` with nothing compiled in it. What a build there cannot
 do is run the two validators in `%check`; it skips them with a message rather
-than failing. **The `.rpm` has not yet been installed on a running Fedora
-Workstation** — its contents, dependencies and paths were checked against
-Fedora's own `nautilus`, `nautilus-python`, `gtk4` and `libadwaita` spec
-files, which is not the same thing as somebody having used it.
+than failing. The `.rpm` has been installed on the maintainer's Fedora
+Workstation, and on Fedora 45 test systems with GNOME (Nautilus 51.2) and
+with KDE (Dolphin 26.12).
 
 ## 1. Install `nautilus-python` (usually not your job)
 
