@@ -56,6 +56,16 @@ CONFEOF
             gtk-update-icon-cache -qtf /usr/share/icons/hicolor || true
         fi
 
+        # Allow more folder watches now, not only after the next boot. All
+        # settings for this one number are read, in the usual order, so an
+        # admin's own choice in /etc/sysctl.d wins here as it does at boot.
+        # Never lowers it, and leaves the host alone when run in a chroot.
+        WATCHES=$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo 0)
+        if [ -d /run/systemd/system ] && [ "$WATCHES" -lt 1048576 ]; then
+            /usr/lib/systemd/systemd-sysctl \
+                --prefix=/fs/inotify/max_user_watches || true
+        fi
+
         echo "show-folder-size-nautilus: cache dir set to '${CACHE_DIR:-(disabled)}'"
         echo "show-folder-size-nautilus: run 'nautilus -q' to load the extension."
         echo "show-folder-size-nautilus: folder sizes are indexed at each login;"

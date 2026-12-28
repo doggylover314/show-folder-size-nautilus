@@ -2,7 +2,8 @@
 # Install the Total Size column extension for the current user.
 #
 # Installs nautilus-python if it is missing, then copies one file into
-# ~/.local/share/nautilus-python/extensions/.
+# ~/.local/share/nautilus-python/extensions/. Also raises the number of folders
+# that may be watched for changes, with sudo, by a file in /etc/sysctl.d.
 #
 #   ./install.sh               install the extension, and its one dependency
 #   ./install.sh --skip-deps   copy the file only, touch nothing else
@@ -60,8 +61,49 @@ for arg in "$@"; do
     esac
 done
 
+# How many folders may be watched is a setting of the whole system, so this
+# needs root. The column works without it: what fails here is reported, and
+# stops nothing.
+WATCHES_FILE="31-show-folder-size-nautilus.conf"
+WATCHES_NOW=/proc/sys/fs/inotify/max_user_watches
+as_root() {
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo "$@"
+    else
+        return 1
+    fi
+}
+raise_watches() {
+    local now apply after
+    now="$(cat "${WATCHES_NOW}" 2>/dev/null || echo 0)"
+    [[ "${now}" -lt 1048576 ]] || return 0
+    step "Allowing more folders to be watched for changes (${now} now)"
+    # All settings for this number are read, so an own choice in
+    # /etc/sysctl.d/99-*.conf still wins. Without systemd, set it directly.
+    # The prefix without /proc/sys: with it, nothing matches and nothing is said.
+    apply=(/usr/lib/systemd/systemd-sysctl --prefix=/fs/inotify/max_user_watches)
+    [[ -x "${apply[0]}" ]] || apply=(sysctl -q -p "/etc/sysctl.d/${WATCHES_FILE}")
+    if as_root install -Dm 0644 "${HERE}/data/${WATCHES_FILE}" \
+            "/etc/sysctl.d/${WATCHES_FILE}" && as_root "${apply[@]}"; then
+        after="$(cat "${WATCHES_NOW}")"
+        if [[ "${after}" -gt "${now}" ]]; then
+            echo "    Now ${after}."
+        else
+            echo "    Still ${after}: another file in /etc/sysctl.d sets it."
+        fi
+    else
+        echo "    That did not work, so it stays at ${now}. The column works anyway."
+    fi
+}
+
 if [[ "${ACTION}" == "uninstall" ]]; then
     rm -fv "${DEST}/${FILE}"
+    if [[ -e "/etc/sysctl.d/${WATCHES_FILE}" ]]; then
+        as_root rm -fv "/etc/sysctl.d/${WATCHES_FILE}" \
+            || echo "    /etc/sysctl.d/${WATCHES_FILE} is still there; removing it needs root."
+    fi
     printf '\n%s==> Removed.%s Run '\''nautilus -q'\'' to unload it.\n' "${GREEN}" "${OFF}"
     echo "    nautilus-python is left installed; remove it yourself if you want it gone."
     exit 0
@@ -174,6 +216,8 @@ done
 step "Installing the extension"
 mkdir -p "${DEST}"
 cp -v "${SRC}" "${DEST}/"
+
+[[ "${SKIP_DEPS}" -eq 1 ]] || raise_watches
 
 printf '\n%s==> Done.%s Now run:  nautilus -q\n' "${GREEN}" "${OFF}"
 echo "    That closes any open file manager windows; the next launch loads"

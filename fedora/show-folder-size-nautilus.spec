@@ -138,6 +138,10 @@ install -Dpm 0644 data/90_%{name}.gschema.override \
 install -Dpm 0644 data/%{autostart_id}.desktop \
     %{buildroot}%{_sysconfdir}/xdg/autostart/%{autostart_id}.desktop
 
+# Lets one user watch more folders.  %post applies it, and so does every boot.
+install -Dpm 0644 data/31-%{name}.conf \
+    %{buildroot}%{_prefix}/lib/sysctl.d/31-%{name}.conf
+
 # The system-wide default the extension reads.  Shipped rather than generated
 # in %post so that rpm treats an admin's edits as edits: %config(noreplace)
 # leaves a changed file alone on upgrade and drops the new one beside it as
@@ -226,6 +230,14 @@ rm -rf __pycache__
 
 %post
 glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
+# Allow more folder watches now, not only after the next boot.  Reads all
+# settings for this one number, so an admin's own choice in /etc/sysctl.d wins.
+# Never lowers it, and leaves the host alone when run in a chroot.
+if [ -d /run/systemd/system ] && \
+   [ "$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo 0)" -lt 1048576 ]; then
+    %{_prefix}/lib/systemd/systemd-sysctl \
+        --prefix=/fs/inotify/max_user_watches || :
+fi
 
 %postun
 # $1 is 0 on the last uninstall and 1 on an upgrade.  Only the uninstall needs
@@ -247,6 +259,7 @@ fi
 %{_datadir}/metainfo/%{appid}.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/%{appid}.svg
 %{_datadir}/glib-2.0/schemas/90_%{name}.gschema.override
+%{_prefix}/lib/sysctl.d/31-%{name}.conf
 %if 0%{?_repo_url:1}
 # noreplace: switching the repository off (enabled=0) survives an upgrade.
 %config(noreplace) %{_sysconfdir}/yum.repos.d/%{name}.repo

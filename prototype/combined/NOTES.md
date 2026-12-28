@@ -80,6 +80,11 @@ watched folder**, in every version: 9 MB for the normal home and 65 MB for the
 large one, by calculation. That is now by far the larger part, and inotify
 offers no way around it.
 
+The packages now raise the number of watches that Linux allows. So that this
+cannot fill the memory of a small computer, the tracker takes at most half of
+the watches and no more than 1/50 of the memory for them: about 130,000 folders
+with 8 GB. Folders beyond that are read again every 30 seconds or less often.
+
 An empty folder takes 0.5 MB here. Most of that is the C library, which is
 shared: with more programs running, less of it is counted here.
 

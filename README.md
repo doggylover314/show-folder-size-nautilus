@@ -87,8 +87,9 @@ once by hand and it takes over from there.
 
 The `.rpm` installs the same files the `.deb` does — the extension, both
 commands, the menu entry and icon, the AppStream metainfo, the gschema
-override that turns the column on, and the `/etc/xdg/autostart` entry for
-login indexing. Everything that is not packaging-format-specific lives in
+override that turns the column on, the `/etc/xdg/autostart` entry for
+login indexing, and the [higher limit for folder watches](#folder-watches).
+Everything that is not packaging-format-specific lives in
 `data/` and is shared by both builds, so they cannot drift apart.
 
 Build one from a clone:
@@ -141,8 +142,27 @@ nautilus -q
 It never installs Nautilus itself: without Nautilus (on KDE, say) it stops
 and says so.
 It either finishes the job or stops with an error; it will not leave the
-extension sitting on disk unable to load. `--skip-deps` copies the file and
-touches nothing else.
+extension sitting on disk unable to load. It also raises the
+[limit for folder watches](#folder-watches), which needs `sudo`; if that fails,
+the column works anyway. `--skip-deps` copies the file and touches nothing else.
+
+### Folder watches
+
+Linux limits how many folders the programs of one user may watch for changes.
+Ubuntu allows 65,536. The packages and `install.sh` raise that to 1,048,576 with
+one file, `31-show-folder-size-nautilus.conf`, in `/usr/lib/sysctl.d` or
+`/etc/sysctl.d`. A higher limit costs nothing by itself: about 1.3 kB of memory
+goes to each folder that is really watched. It never lowers a limit that is
+already higher.
+
+To choose another number, which then wins over this one:
+
+```bash
+echo 'fs.inotify.max_user_watches = 200000' | sudo tee /etc/sysctl.d/99-local.conf
+sudo sysctl --system
+```
+
+After uninstalling, the old limit is back at the next start.
 
 Or the single file, with nothing else involved:
 

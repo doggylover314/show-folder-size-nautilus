@@ -439,5 +439,9 @@ that is a dconf value belonging to you rather than to the package. Untick
 gsettings reset org.gnome.nautilus.list-view default-visible-columns
 ```
 
+`install.sh` also puts `/etc/sysctl.d/31-show-folder-size-nautilus.conf` there,
+which lets more folders be watched. `./install.sh --uninstall` removes it, and
+so do the packages with theirs. The old limit is back at the next start.
+
 If you installed the `.deb`, `sudo apt purge show-folder-size-nautilus` also removes
 `/etc/show-folder-size-nautilus.conf`; a plain `remove` leaves it in place.

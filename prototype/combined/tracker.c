@@ -93,6 +93,10 @@ typedef int64_t i64;
 #define TIDY_S 10.0
 #define TIDY_BYTES 65536
 #define WATCH_SHARE 2           // use at most 1/2 of the watches there are
+// Each watch keeps about 1300 bytes in the kernel that cannot be swapped out.
+// Use no more than 1/50 of the memory for that.
+#define WATCH_BYTES 1300
+#define MEMORY_SHARE 50
 // Folders with this many files always have a table.  Those with fewer get one
 // when something changes in them, and lose it again when the tables of other
 // small ones need the room.
@@ -3315,6 +3319,12 @@ static u32 default_watches(void)
     if (fd >= 0)
         close(fd);
     unsigned long value = size > 0 ? strtoul(text, NULL, 10) / WATCH_SHARE : 0;
+    long count = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
+    if (count > 0 && page > 0) {
+        u64 most = (u64)count * (u64)page / MEMORY_SHARE / WATCH_BYTES;
+        if (value > most)
+            value = most;
+    }
     return !value ? 8192 : value > UINT32_MAX / 2 ? UINT32_MAX / 2 : (u32)value;
 }
 

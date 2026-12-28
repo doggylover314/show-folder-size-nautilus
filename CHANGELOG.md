@@ -13,6 +13,9 @@ which measured this extension and published how.
 ### Added
 - **Files show their size too**, so files and folders sort together. Links,
   devices and pipes stay blank.
+- **More folders can be watched for changes**: the packages and `install.sh`
+  raise the limit for each user to 1,048,576. Ubuntu allows 65,536. This is for
+  following the whole home folder, and never lowers a limit.
 - **`≥` in front of a total that is too low**, because the folder has another
   one inside that can't be read. A folder that can't be read at all says
   `≥ 0 bytes` instead of `0 bytes`.

@@ -15,8 +15,9 @@
 # AppStream metainfo, a gschema override that makes the column visible by
 # default, and an /etc/xdg/autostart entry that keeps folder sizes indexed.
 #
-# Its maintainer scripts write /etc/show-folder-size-nautilus.conf and rebuild
-# three system caches (gschema, desktop, icon). They touch nothing in anyone's
+# Its maintainer scripts write /etc/show-folder-size-nautilus.conf, rebuild
+# three system caches (gschema, desktop, icon) and apply the higher limit for
+# folder watches from /usr/lib/sysctl.d. They touch nothing in anyone's
 # home directory and do not restart nautilus for you -- you do that yourself
 # with `nautilus -q`.
 set -euo pipefail
@@ -71,6 +72,7 @@ mkdir -p "${BUILD}/DEBIAN" \
          "${BUILD}/usr/share/glib-2.0/schemas" \
          "${BUILD}/usr/share/icons/hicolor/scalable/apps" \
          "${BUILD}/etc/xdg/autostart" \
+         "${BUILD}/usr/lib/sysctl.d" \
          "${BUILD}/usr/share/doc/${PKG}"
 
 install -m 0644 "${SRC}" "${BUILD}/usr/share/nautilus-python/extensions/"
@@ -106,6 +108,9 @@ install -m 0644 "${HERE}/data/90_${PKG}.gschema.override" \
 # prompt on every upgrade for a file nobody was supposed to edit.
 install -m 0644 "${HERE}/data/${AUTOSTART_ID}.desktop" \
         "${BUILD}/etc/xdg/autostart/"
+
+# Lets one user watch more folders. postinst applies it, and so does every boot.
+install -m 0644 "${HERE}/data/31-${PKG}.conf" "${BUILD}/usr/lib/sysctl.d/"
 
 # The repository this package updates itself from, and its signing key, when
 # the build is handed a public key (REPO_KEY). Same reason as the .rpm: install

@@ -55,6 +55,9 @@ run "index: the same sizes whatever order the disk is read in" \
 run "marks and files: totals that are too low, and the sizes of files" \
     python3 "${HERE}/test_marks_and_files.py"
 
+run "folder watches: the limit is raised, in every way to install" \
+    python3 "${HERE}/test_watch_limit.py"
+
 run "ABI selection (no network needed)" \
     python3 "${HERE}/test_abi_selection.py"
 
