@@ -59,6 +59,8 @@ EV = Gio.FileMonitorEvent
 class Stand:
     """A bare object to stand in for the provider's `self`."""
 
+    _listed, _list_in_view = True, lambda self: True
+
     def __init__(self, **state):
         self.__dict__.update(state)
 

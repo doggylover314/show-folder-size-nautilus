@@ -96,7 +96,7 @@ def check(label, fn):
 COLUMN_ID = "NautilusPython::total_size"   # == COLUMN_ID in the extension
 ATTRIBUTE = "total_size"
 LABEL = "Total Size"
-DESCRIPTION = "Recursive size of a folder's contents"
+DESCRIPTION = "Size of a file, or of everything in a folder"
 
 print("libnautilus-extension %s, live:" % ABI)
 check("ColumnProvider is an interface",

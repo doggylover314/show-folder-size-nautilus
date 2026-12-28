@@ -420,6 +420,9 @@ with replaced(m, NUMERIC_SORT=False):
 class Stand:
     """A bare object to stand in for the provider's `self`."""
 
+    # As if a list is in view: see test_grid_view.py for when there is none.
+    _listed, _list_in_view = True, lambda self: True
+
     def __init__(self, **state):
         self.__dict__.update(state)
 
@@ -509,7 +512,7 @@ with tempfile.TemporaryDirectory() as folder:
 
     def worked(outcome):
         """(bytes, verdict) handed over if directory_size() does this."""
-        jobs, sent = [("measure", folder, 7)], []
+        jobs, sent = [("measure", folder, 7, 0)], []
 
         def get():
             if not jobs:

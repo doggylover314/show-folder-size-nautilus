@@ -43,6 +43,9 @@ run "delivery: every result reaches its cell, once" \
 run "watches: the right folders, and how soon a change is measured" \
     python3 "${HERE}/test_watches.py"
 
+run "grid view: nothing happens, and every size comes back in a list" \
+    python3 "${HERE}/test_grid_view.py"
+
 run "cache files: the same bytes as ever, and a sort key to match" \
     python3 "${HERE}/test_cache_files.py"
 

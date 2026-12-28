@@ -55,6 +55,8 @@ Col = m.ShowFolderSizeColumn
 class Stand:
     """A bare object to stand in for the provider's `self`."""
 
+    _listed, _list_in_view = True, lambda self: True
+
     def __init__(self, **state):
         self.__dict__.update(state)
 
@@ -339,14 +341,16 @@ with tempfile.TemporaryDirectory() as folder:
         check("... but its tree is not read", listed, [])
 
         m._DEBUG = False
-        sent = work(("measure", folder, 7))
+        sent = work(("measure", folder, 7, 3))
         check("a measurement is handed over with its mtime, size and cost",
               (sent[0][:4], len(sent), 0 <= sent[0][4] < 5),
               (("result", folder, 7, 1234), 1, True))
+        check("... and with the epoch it was asked for in, and no mark",
+              sent[0][5:], (3, False))
         check("tracing off: no trace lines, no formatting",
               (logged, formatted), ([], []))
         m._DEBUG = True
-        work(("measure", folder, 7))
+        work(("measure", folder, 7, 3))
         check("tracing on: both lines, with the size",
               (len(logged), formatted), (2, [1234]))
     finally:

@@ -4,6 +4,31 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Several of the speedups come from ideas in
+[folder-size-nautilus](https://github.com/tdoggette/folder-size-nautilus),
+which measured this extension and published how.
+
+### Added
+- **Files show their size too**, so files and folders sort together. Links,
+  devices and pipes stay blank.
+- **`≥` in front of a total that is too low**, because the folder has another
+  one inside that can't be read. A folder that can't be read at all says
+  `≥ 0 bytes` instead of `0 bytes`.
+
+### Changed
+- **Nothing is measured or watched while every window is in grid view.** Sizes
+  fill in when you switch to list view. Nautilus 42 and older work as before.
+- **Faster with many folders.** Each size is written once instead of being
+  asked for twice, and watches are no longer created for thousands of folders
+  that lose them again within the second.
+- **The first change shows after about 0.1 s instead of 1 s.** How often a
+  folder is measured during a long download hasn't changed.
+- Saving sizes takes less than half the time, and the files stay the same.
+- `show-folder-size-index` reads each folder in the order it is stored, which
+  should help hard drives. That was not measured on one.
+
 ## [1.2.0] - 2026-12-14
 
 ### Added

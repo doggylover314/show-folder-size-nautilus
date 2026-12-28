@@ -115,6 +115,8 @@ class Monitor:
 class Column:
     """The state the watch and refresh code uses, with its real methods."""
 
+    _listed, _list_in_view = True, lambda self: True
+
     def __init__(self, clock, refuse=()):
         self.clock = clock
         self.refuse = set(refuse)         # folders GIO will not watch

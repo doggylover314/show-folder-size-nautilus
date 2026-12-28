@@ -2,7 +2,8 @@
 
 A **"Total Size"** column for GNOME Files (Nautilus) that shows the *recursive*
 size of a folder's contents — like `du -sh` — instead of Nautilus' built-in
-"12 items" count.
+"12 items" count. Files show their own size there too, so files and folders
+sort together.
 
 Sizes are computed on background threads and cached on disk, so browsing never
 blocks and a folder measured once stays instant across restarts. While a
@@ -293,14 +294,20 @@ put the cache, and records the answer as the system-wide default in
   call Nautilus' own Properties window uses — with `os.walk()` +
   `os.stat(follow_symlinks=False)` as a fallback.
 - Measurements run on a small fixed thread pool (4 workers), never on the GTK
-  main thread. Results cross back via `GLib.idle_add()` at `PRIORITY_DEFAULT`.
+  main thread. Results cross back in batches via `GLib.idle_add()` at
+  `PRIORITY_DEFAULT`.
 - Updates always return `COMPLETE`, never `IN_PROGRESS`; the finished
-  measurement calls `invalidate_extension_info()` to make Nautilus re-read the
-  cached value. See the header comment for why the async handle protocol isn't
-  used.
+  measurement writes the number into the cell and reads it back, and only if
+  it isn't there calls `invalidate_extension_info()` to make Nautilus ask
+  again. See the header comment for why the async handle protocol isn't used.
 - Sizes are formatted with `GLib.format_size()`, so they match the built-in
   Size column and follow your locale (base-10: 1 GiB reads as `1.1 GB`).
-- Regular files are left blank — Nautilus' Size column already covers them.
+- Regular files show their own size, so that files and folders sort together.
+  Links, devices and pipes stay blank.
+- `≥ 1.2 GB` means part of the folder couldn't be read, so the real total may
+  be larger — see [Correctness details](#correctness-details).
+- Nothing is measured or watched while every window is in grid view, which has
+  no columns — see [Grid view](#grid-view).
 - Results are cached on disk keyed by `(path, directory mtime)`, so
   re-entering an unchanged folder is instant, including after a restart.
 - Each value carries a fixed-width, zero-width sort key in front of the text,
@@ -325,7 +332,12 @@ with it in v1.0.0 by measuring, not by assuming.
   same folder measured two different sizes depending on which path ran.
 - **Apparent size, not allocated blocks** — totals differ slightly from `du`
   on sparse files. Directory inodes are not counted.
-- Unreadable files are skipped rather than aborting the whole total.
+- **A total that is too low says so.** If the folder has another folder inside
+  that you aren't allowed to open, its contents can't be counted, and the
+  total reads `≥ 1.2 GB`. A file you can't *read* is still counted, because
+  its size is public, and a file deleted during the measurement is simply no
+  longer part of the folder; neither gets the mark. The Properties window
+  shows the same number without one.
 
 ## Sorting by size
 
@@ -595,7 +607,7 @@ means "nobody chose", empty means "chose nothing").
 ## Filesystem monitoring
 
 Sizes update while you watch. Drop a file into `Downloads/Project/assets/`
-with Downloads open and the Project row changes within about a second — no
+with Downloads open and the Project row changes almost at once — no
 navigating away and back.
 
 Every folder shown as a row is watched with `GFileMonitor`, and so is every
@@ -625,7 +637,9 @@ used to send the row to the far end of the list and back on every update.
 
 Re-measuring is throttled: at most once a second, and never more often than
 four times as long as that folder last took to measure, so a long download
-into a large folder cannot keep a worker permanently busy. Both sets of
+into a large folder cannot keep a worker permanently busy. That counts from
+the folder's last measurement, so the first change after a quiet spell only
+waits a tenth of a second, for others that come with it. Both sets of
 watches are bounded (`MONITOR_LIMIT` 256 and `DEEP_WATCH_LIMIT` 512) and
 evicted least-recently-used.
 
@@ -634,6 +648,21 @@ the stale total thrown away, but nothing told Nautilus, so the cell kept the
 old number until you left the folder. Nautilus only asks an extension for a
 value again when it thinks the file itself changed, and a file written inside
 a folder never makes it think so.
+
+### Grid view
+
+Grid view has no columns, so while no window shows a list the extension does
+nothing: no measuring, no watches. When you switch to list view, sizes that
+are already known show at once and are checked again, and the others fill in
+as they are measured.
+
+Nautilus' setting only says which view was chosen *last*, in any window. So
+the extension also counts who holds its column, which every list view does,
+and a list in one window keeps updating while another shows a grid. If you
+have put `total_size` under the icons yourself, in the `captions` setting,
+grid view counts as a list, so the sizes there keep working. That was
+checked in Nautilus 46.4. In Nautilus 42 and older it wasn't, so there the
+extension keeps measuring in grid view as before.
 
 ### Why measuring used to be slow inside Nautilus
 
@@ -645,8 +674,8 @@ Nautilus 46.4, an **empty** folder took 10.11 seconds to measure; the same
 folder takes 0.0013s from a plain Python process.
 
 Since 1.1.1, while any measurement is outstanding, the extension sleeps for a
-millisecond every 20ms on the main thread, which hands the GIL to whichever
-worker is waiting. The same empty folder now takes 0.02s. When the work
+millisecond every 20ms on the main thread, and every 2ms while results keep
+coming, which hands the GIL to whichever worker is waiting. The same empty folder now takes 0.02s. When the work
 drains the timer stops: an idle Nautilus measured at 0 CPU ticks over 10
 seconds. The real fix belongs in nautilus-python's C, where the GIL can be
 released after start-up; from inside a Python module that is itself running
@@ -684,6 +713,8 @@ under the GIL, this is as close as it gets.
   the two can disagree about a folder with a mount inside it.
 - **Hard-linked files count once per link**, so totals can exceed `du` — see
   [Correctness details](#correctness-details) for why that is deliberate.
+- **A file that is being written shows its new size when the program closes
+  it**, not while it grows. Nautilus' own Size column does the same.
 - Only local `file://` paths are measured; other URI schemes get a blank cell
   instead of a very slow recursive walk over the network.
 

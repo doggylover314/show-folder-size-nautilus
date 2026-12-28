@@ -16,6 +16,11 @@ is instant -- across restarts, not just within a session.  Directories you
 visit are watched, so edits anywhere beneath them drop the stale total.  While
 a folder is being measured the column shows "Calculating...".
 
+All of that happens only while some window shows a list.  In grid view there is
+no column to fill in, so nothing is measured, listed or watched; the sizes
+follow by themselves shortly after you switch to list view.  (Nautilus 42 and
+older get the sizes in either view.  See _list_in_view().)
+
 "≥ 1.2 GB" means at least that much: part of the folder could not be read, so
 the real total may be higher.
 
@@ -53,6 +58,10 @@ cache.  v0.6.0 adds two more writes, both one-off, listed below.
   * Note that the two writes above are NOT disabled by emptying the cache
     path -- that setting governs the size cache only.  To have this extension
     touch nothing at all, create the marker file and empty the cache path.
+  * Reads two more GSettings keys, and listens for changes to them, to know
+    whether there is a list to fill in: org.gnome.nautilus.preferences
+    default-folder-viewer and org.gnome.nautilus.icon-view captions.  See
+    _list_in_view().
   * All other filesystem access is reads.  Sizes come from
     Gio.File.measure_disk_usage() (the same GIO call Nautilus' own Properties
     window uses), with os.walk() + os.stat() as a fallback.  There is no
@@ -83,7 +92,8 @@ result cache (bounded, see CACHE_LIMIT), inotify watches (bounded, see
 MONITOR_LIMIT and DEEP_WATCH_LIMIT), a 20ms timer that runs only while a
 measurement is outstanding (see _pump) and a 2ms one that runs only while
 measurements are finishing (see _pump_fast), the one cache file above, and
-the text drawn in the column.
+the text drawn in the column.  While every window is in grid view, all of it
+stops except writing the cache file, for what was measured before.
 
 CONFIGURATION
 -------------
@@ -464,6 +474,13 @@ PUMP_FAST_QUIET_TICKS = 10
 # sees to input again.  See _drain.
 DRAIN_BUDGET_S = 0.008
 SAVE_DELAY_S = 10         # quiet period before the cache is written to disk
+# How long after a window switched its view to look whether there is still a
+# list.  Nautilus is in the middle of switching when it changes the setting.
+VIEW_SWITCH_MS = 100
+# Folders shown in grid view are remembered weakly.  Look for ones that are
+# gone when there are this many, and then when there are twice as many as
+# turned out to be left.
+UNSEEN_PRUNE_AT = 1000
 WORKER_BACKOFF_S = 0.1    # pause after an unexpected worker error, see below
 
 CACHE_ENV_VAR = "SHOW_FOLDER_SIZE_CACHE"
@@ -660,6 +677,17 @@ def _log(message):
 NAUTILUS_LIST_SCHEMA = "org.gnome.nautilus.list-view"
 VISIBLE_COLUMNS_KEY = "default-visible-columns"
 COLUMN_ORDER_KEY = "default-column-order"
+
+# Which view was chosen last, in any window, and what is written under the
+# icons in grid view.  See _list_in_view.
+NAUTILUS_PREFERENCES_SCHEMA = "org.gnome.nautilus.preferences"
+FOLDER_VIEWER_KEY = "default-folder-viewer"
+GRID_VIEW = "icon-view"
+NAUTILUS_GRID_SCHEMA = "org.gnome.nautilus.icon-view"
+CAPTIONS_KEY = "captions"
+# References to our column that are not a list view's: Python's, and that of
+# the list of all columns Nautilus makes once and keeps.
+COLUMN_HOLDERS = 2
 
 _COLUMN_MARKER = os.path.join(
     os.path.expanduser("~"), ".config",
@@ -1400,7 +1428,7 @@ class ShowFolderSizeColumn(GObject.GObject,
         # which its user would rightly blame on whatever they installed last.
         # Until it arrives every lookup simply misses, which costs a
         # measurement that was going to happen anyway on a cold cache.
-        self._cache = OrderedDict()   # path -> (mtime_ns, bytes)
+        self._cache = OrderedDict()   # path -> (mtime_ns, bytes[, True])
         self._cache_loaded = False
         self._jobs = {}               # path -> [FileInfo, ...]
         self._queued_at = {}          # path -> monotonic seconds
@@ -1443,7 +1471,18 @@ class ShowFolderSizeColumn(GObject.GObject,
         self._dirty_shards = set()
         self._work_queue = queue.SimpleQueue()
         self._workers = []
+        # Whether a window may be showing a list -- see _list_in_view.
+        self._listed = True
+        self._only_grid_chosen = False  # what the settings say about it
+        self._view_settings = ()        # kept, or their signals stop
+        self._view_id = None            # timer after one of them changed
+        self._column = None             # only if its holders are counted
+        self._unseen = OrderedDict()    # path -> weak reference to a FileInfo
+        self._unseen_prune_at = UNSEEN_PRUNE_AT
+        self._ask_id = None             # running while _unseen is asked about
+        self._epoch = 0                 # goes up whenever everything stops
         _ensure_column_visible()
+        self._follow_view()
         threading.Thread(target=self._load_cache_worker,
                          name="show-folder-size-load", daemon=True).start()
         self._pump_start()
@@ -1484,19 +1523,25 @@ class ShowFolderSizeColumn(GObject.GObject,
     # -- Nautilus.ColumnProvider --------------------------------------------
 
     def get_columns(self):
+        _log("registered column on libnautilus-extension %s" % NAUTILUS_ABI)
+        # Always the same one where its holders are counted: see _list_in_view.
+        return (self._new_column() if self._column is None
+                else self._column,)
+
+    @staticmethod
+    def _new_column():
         column = Nautilus.Column(
             name=COLUMN_ID,
             attribute=ATTRIBUTE,
             label=COLUMN_LABEL,
-            description="Recursive size of a folder's contents",
+            description="Size of a file, or of everything in a folder",
         )
         try:
             # Right-align sizes where the Nautilus build supports it.
             column.set_property("xalign", 1.0)
         except (TypeError, ValueError):
             pass
-        _log("registered column on libnautilus-extension %s" % NAUTILUS_ABI)
-        return (column,)
+        return column
 
     # -- Nautilus.InfoProvider ----------------------------------------------
 
@@ -1517,6 +1562,7 @@ class ShowFolderSizeColumn(GObject.GObject,
 
     def _fill_in(self, file_info):
         try:
+            listed = self._list_in_view()
             text, path, mtime_ns = self._resolve(file_info)
         except Exception as exc:                      # never break the view
             _log("update failed: %r" % (exc,))
@@ -1524,7 +1570,7 @@ class ShowFolderSizeColumn(GObject.GObject,
             return
 
         file_info.add_string_attribute(ATTRIBUTE, text)
-        if path is not None:
+        if path is not None and listed:
             self._enqueue(path, mtime_ns, file_info)
 
     # -- value resolution ----------------------------------------------------
@@ -1621,12 +1667,191 @@ class ShowFolderSizeColumn(GObject.GObject,
         decide on its own that the folder changed, and for a change inside
         the folder it never does.
         """
+        if not self._listed:
+            self._remember_unseen(path, file_info)
+            return
         self._rows[path] = file_info
         self._rows.move_to_end(path)
         while len(self._rows) > MONITOR_LIMIT:
             old_path, _info = self._rows.popitem(last=False)
             self._cost.pop(old_path, None)
             self._scanned.discard(old_path)
+
+    # -- is there a list to fill in? -----------------------------------------
+
+    def _follow_view(self):
+        """Arrange for _list_in_view to be able to say no.
+
+        Until this has succeeded it says yes, which is how it always was.
+        Taking a list for a grid would leave its sizes missing for good, the
+        other way round only costs the work that used to be done anyway.  So
+        ABI 3.0, where none of this was tried, stays as it was.
+        """
+        if NAUTILUS_ABI == "3.0":
+            return
+        try:
+            # Looked up first: Gio.Settings aborts the whole process for a
+            # schema or a key that is not there.
+            source = Gio.SettingsSchemaSource.get_default()
+            wanted = ((NAUTILUS_PREFERENCES_SCHEMA, FOLDER_VIEWER_KEY),
+                      (NAUTILUS_GRID_SCHEMA, CAPTIONS_KEY))
+            for name, key in wanted:
+                schema = source.lookup(name, True) if source else None
+                if schema is None or not schema.has_key(key):
+                    return
+            settings = [Gio.Settings.new(name) for name, _key in wanted]
+            column = self._new_column()
+            _count = column.__grefcount__     # or there is nothing to go by
+            self._view_settings, self._column = settings, column
+            for one, (_name, key) in zip(settings, wanted):
+                one.connect("changed::" + key, self._on_view_setting)
+            # Last, and after connecting: a setting that was never read since
+            # then does not report changes.
+            self._read_view_settings()
+        except Exception as exc:
+            self._only_grid_chosen = False
+            _log("cannot tell grid view from list view: %r" % (exc,))
+
+    def _read_view_settings(self):
+        preferences, grid = self._view_settings
+        self._only_grid_chosen = (
+            preferences.get_string(FOLDER_VIEWER_KEY) == GRID_VIEW
+            # Someone who has put our sizes under the icons does see them in
+            # grid view.  That takes gsettings: Nautilus' own dialog writes
+            # the column's name there, which shows nothing (46.4).
+            and ATTRIBUTE not in grid.get_strv(CAPTIONS_KEY))
+
+    def _on_view_setting(self, _settings, _key):
+        """A window switched its view, or the captions changed."""
+        try:
+            self._read_view_settings()
+        except Exception as exc:
+            self._only_grid_chosen = False
+            _log("cannot read the view settings: %r" % (exc,))
+        if self._view_id is not None:
+            GLib.source_remove(self._view_id)
+        self._view_id = GLib.timeout_add(VIEW_SWITCH_MS, self._on_view_settled)
+
+    def _on_view_settled(self):
+        self._view_id = None
+        self._list_in_view()
+        return GLib.SOURCE_REMOVE
+
+    def _list_in_view(self):
+        """Main thread: could any window be showing a list?  Else, stop.
+
+        The setting is only what was chosen last, in any window; the others
+        keep the view they have.  But every list view holds a reference to
+        each column for as long as it exists, shown or not
+        (factory_to_column_map in nautilus-list-view.c, read in 43.0, 46.4,
+        48.3, 49.2 and 50.0, and counted in a real 46.4).  So it takes both:
+        grid view chosen last, and nobody left holding our column.
+
+        Nothing tells when the last list goes away if grid view was chosen
+        before that, in another window.  So this is asked wherever there would
+        be work to do, for every file shown, and has to stay this cheap.
+        """
+        try:
+            listed = (not self._only_grid_chosen
+                      or self._column.__grefcount__ > COLUMN_HOLDERS)
+        except Exception as exc:
+            _log("cannot count the list views: %r" % (exc,))
+            listed = True
+        if listed != self._listed:
+            self._listed = listed
+            if listed:
+                self._ask_about_unseen()
+            else:
+                self._stop_everything()
+        return listed
+
+    def _stop_everything(self):
+        """The last list is gone: drop all work, and note whom to ask again.
+
+        What is known about when a folder was last measured goes too.  From
+        here on nothing is watched, so each one has to be measured again when
+        it is shown in a list again, even if that is a second from now.
+
+        Up to WORKER_COUNT measurements are running and cannot be called back.
+        The new epoch is how _on_result will know them.
+        """
+        self._epoch += 1
+        while True:
+            try:
+                job = self._work_queue.get_nowait()
+            except queue.Empty:
+                break
+            if job[0] == "scan":
+                self._scans_pending -= 1      # it will not come back
+
+        for path, file_info in self._rows.items():
+            self._remember_unseen(path, file_info)
+        for path, file_infos in self._jobs.items():
+            for file_info in file_infos:
+                self._remember_unseen(path, file_info)
+        for state in (self._rows, self._jobs, self._queued_at, self._requeues,
+                      self._awaiting_reread, self._refresh_due, self._scanned,
+                      self._verified, self._cost):
+            state.clear()
+
+        for timer in (self._refresh_id, self._watch_id):
+            if timer is not None:
+                GLib.source_remove(timer)
+        self._refresh_id = self._watch_id = None
+        self._watch_free = WATCHES_AT_ONCE
+        for watches in (self._monitors, self._deep):
+            for monitor in watches.values():
+                if monitor is not None:       # None is one not created yet
+                    monitor.cancel()
+            watches.clear()
+        _log("only grid views left: stopped; %d folder(s) to ask about later"
+             % len(self._unseen))
+
+    def _remember_unseen(self, path, file_info):
+        """Note a folder shown in grid view, to be asked about in a list.
+
+        Nautilus does not ask again when a window switches to list view, so
+        without this its sizes would stay missing.  Weakly, because holding a
+        FileInfo keeps it alive, and there is no limit here: with 2,000
+        folders in view all 2,000 have to get their size later.
+        """
+        self._unseen[path] = file_info.weak_ref()
+        if len(self._unseen) >= self._unseen_prune_at:
+            for old in [p for p, ref in self._unseen.items() if ref() is None]:
+                del self._unseen[old]
+            self._unseen_prune_at = max(UNSEEN_PRUNE_AT, 2 * len(self._unseen))
+
+    def _ask_about_unseen(self):
+        """There is a list again: have Nautilus ask about what it shows.
+
+        Not from here, which may be the middle of Nautilus asking.
+        """
+        _log("a list may be in view: asking about %d folder(s)"
+             % len(self._unseen))
+        if self._ask_id is None:
+            self._ask_id = GLib.idle_add(self._ask_some,
+                                         priority=GLib.PRIORITY_DEFAULT)
+
+    def _ask_some(self):
+        """Main thread: DRAIN_BUDGET_S worth of them, then the next lot.
+
+        invalidate_extension_info() may well come straight back to _fill_in,
+        so what is asked about leaves the dict first.
+        """
+        deadline = time.monotonic() + DRAIN_BUDGET_S
+        while self._unseen and self._list_in_view():
+            if time.monotonic() >= deadline:
+                return GLib.SOURCE_CONTINUE
+            path, reference = self._unseen.popitem(last=False)
+            file_info = reference()
+            if file_info is None:
+                continue                      # its window went elsewhere
+            try:
+                file_info.invalidate_extension_info()
+            except Exception as exc:
+                _log("invalidate for %s failed: %r" % (path, exc))
+        self._ask_id = None
+        return GLib.SOURCE_REMOVE
 
     # -- background work -----------------------------------------------------
 
@@ -1641,7 +1866,7 @@ class ShowFolderSizeColumn(GObject.GObject,
         self._jobs[path] = [file_info]
         self._queued_at[path] = time.monotonic()
         self._start_workers()
-        self._work_queue.put(("measure", path, mtime_ns))
+        self._work_queue.put(("measure", path, mtime_ns, self._epoch))
         self._start_watchdog()
         _log("queued %s" % (path,))
 
@@ -1701,7 +1926,7 @@ class ShowFolderSizeColumn(GObject.GObject,
             self._queued_at[path] = now
             self._requeues[path] = attempts + 1
             self._start_workers()
-            self._work_queue.put(("measure", path, mtime_ns))
+            self._work_queue.put(("measure", path, mtime_ns, self._epoch))
 
         return GLib.SOURCE_CONTINUE
 
@@ -1825,7 +2050,7 @@ class ShowFolderSizeColumn(GObject.GObject,
                         found = _small_tree(root, DEEP_SCAN_LIMIT)
                     self._hand_over(self._on_scanned, root, found)
                     continue
-                _kind, path, mtime_ns = job
+                _kind, path, mtime_ns, epoch = job
                 started = time.monotonic()
                 if _DEBUG:
                     _log("start %s" % (path,))
@@ -1844,7 +2069,7 @@ class ShowFolderSizeColumn(GObject.GObject,
                          % (path, seconds, format_size(num_bytes)
                             if num_bytes >= 0 else "failed"))
                 self._hand_over(self._on_result, path, mtime_ns, num_bytes,
-                                seconds, partial)
+                                seconds, epoch, partial)
             except Exception as exc:                  # never let a worker die
                 _log("worker recovered from %r" % (exc,))
                 # Everything above is already guarded, so reaching here means
@@ -1908,15 +2133,24 @@ class ShowFolderSizeColumn(GObject.GObject,
                     pass
         return GLib.SOURCE_CONTINUE
 
-    def _on_result(self, path, mtime_ns, num_bytes, seconds=0.0,
+    def _on_result(self, path, mtime_ns, num_bytes, seconds=0.0, epoch=None,
                    partial=False):
         """Main thread: cache the answer, and put it in the cell."""
-        if path in self._rows:
-            self._cost[path] = seconds
-        self._verified[path] = time.monotonic()
-        self._verified.move_to_end(path)
-        while len(self._verified) > VERIFIED_LIMIT:
-            self._verified.popitem(last=False)
+        # A measurement begun before everything was stopped is worth keeping,
+        # but it proves nothing: nobody watched the folder since.  And if the
+        # folder is in a list again, it is being measured again, and the cell
+        # is waiting for that answer, not for this one.
+        wanted = (self._list_in_view()
+                  and (epoch is None or epoch == self._epoch))
+        if wanted:
+            if path in self._rows:
+                self._cost[path] = seconds
+            self._verified[path] = time.monotonic()
+            self._verified.move_to_end(path)
+            while len(self._verified) > VERIFIED_LIMIT:
+                self._verified.popitem(last=False)
+        elif path in self._verified:
+            return GLib.SOURCE_REMOVE       # that answer is already in
         if partial is None:
             # The worker could not tell: keep the mark if there was one.
             partial = len(self._cache.get(path, ())) > 2
@@ -1930,6 +2164,8 @@ class ShowFolderSizeColumn(GObject.GObject,
             # to be rewritten or the next load brings it straight back.
             self._dirty_shards.add(shard_for(evicted))
         self._schedule_save()
+        if not wanted:
+            return GLib.SOURCE_REMOVE
         self._watch(path)
         if path in self._rows:
             self._scan_tree(path)
@@ -2096,6 +2332,8 @@ class ShowFolderSizeColumn(GObject.GObject,
         _create_watches does the expensive part shortly afterwards, for the
         places still held by then.
         """
+        if not self._listed:
+            return
         if path in self._monitors:
             self._monitors.move_to_end(path)
             return
@@ -2155,6 +2393,8 @@ class ShowFolderSizeColumn(GObject.GObject,
         in it, so it is always among the first, and in a folder still being
         loaded the oldest are the ones about to be evicted anyway.
         """
+        if not self._list_in_view():
+            return GLib.SOURCE_REMOVE     # and nothing is waiting any more
         deadline = time.monotonic() + WATCH_BUDGET_S
         for watches in (self._monitors, self._deep):
             waiting = [path for path, monitor in reversed(watches.items())
@@ -2215,7 +2455,7 @@ class ShowFolderSizeColumn(GObject.GObject,
         "changed" in the main context of the thread that created it, and a
         worker thread has no main loop to deliver it to.
         """
-        if path in self._scanned:
+        if not self._listed or path in self._scanned:
             return
         self._scanned.add(path)
         self._scans_pending += 1
@@ -2287,6 +2527,8 @@ class ShowFolderSizeColumn(GObject.GObject,
         """
         if event_type == Gio.FileMonitorEvent.CHANGES_DONE_HINT:
             return                       # already handled by the CHANGED event
+        if not self._list_in_view():
+            return                       # and this watch is gone now
 
         path = changed_file.get_path()
         if not path:
@@ -2401,6 +2643,8 @@ class ShowFolderSizeColumn(GObject.GObject,
         exactly as for any other measurement.
         """
         self._refresh_id = None
+        if not self._list_in_view():
+            return GLib.SOURCE_REMOVE
         due, self._refresh_due = self._refresh_due, set()
         now = time.monotonic()
         later = []

@@ -20,6 +20,12 @@ wrong on the newest releases. Hence these.
 | File | Needs fixtures | Proves |
 |---|---|---|
 | `test_live_updates.py` | no | a change on disk reaches the cell: deep watches, redraws, stale-while-measuring, the GIL pump |
+| `test_delivery.py` | no | every result reaches its cell once, in batches, and Nautilus is asked again only when it has to be |
+| `test_watches.py` | no | the same folders are watched as if each watch were created at once, and how soon a change is measured |
+| `test_grid_view.py` | no | nothing runs while no list is in view, and everything is asked about again when one is |
+| `test_marks_and_files.py` | no | which totals get a `≥`, that it survives the cache and the indexer, and what files show |
+| `test_cache_files.py` | no | cache files are the bytes the old code wrote, and the sort key is the old one |
+| `test_index.py` | no | the indexer gives the old sizes whatever order it reads in |
 | `test_sort_key.py` | no | the "Total Size" header sorts numerically, and the key that makes it do so draws as nothing |
 | `test_abi_selection.py` | no | the right ABI is chosen, on every combination of what might be installed |
 | `test_abi_live.py` | yes | the registration path runs on ABIs this machine does not have |
