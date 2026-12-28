@@ -310,26 +310,36 @@ timers = []
 real_timeout_add = m.GLib.timeout_add
 m.GLib.timeout_add = lambda ms, fn, *a: (timers.append(ms), 1)[1]
 try:
+    now = m.time.monotonic()
+    # /big was measured in 2s, and that measurement ended just now.
     st = Stand(_rows=OrderedDict({"/a": 1, "/big": 2}), _cost={"/big": 2.0},
-               _refresh_due=set(), _refresh_id=None,
+               _verified={"/a": now, "/big": now}, _jobs={}, _queued_at={},
+               _refresh_due=set(), _refresh_id=None, _refresh_at=0.0,
                _refresh_rows=lambda: None)
+    bind(st, "_refresh_wait")
+
+    def near(want_ms):
+        """One timer, within 50ms of `want_ms`: real time passes meanwhile."""
+        return len(timers) == 1 and want_ms - 50 <= timers[0] <= want_ms + 1
+
     Col._schedule_refresh(st, ["/nope"])
     check("paths that are not rows schedule nothing", timers, [])
     Col._schedule_refresh(st, ["/a"])
-    check("a cheap row waits REFRESH_MIN_MS", timers, [m.REFRESH_MIN_MS])
+    check("a cheap row measured just now waits REFRESH_MIN_MS",
+          near(m.REFRESH_MIN_MS), True)
     Col._schedule_refresh(st, ["/big"])
     check("a second change while a timer is pending adds no timer",
           (len(timers), st._refresh_due), (1, {"/a", "/big"}))
-    st._refresh_id = None
+    st._refresh_id, st._refresh_due = None, set()
     timers.clear()
     Col._schedule_refresh(st, ["/big"])
-    check("a 2s measurement is re-done at most every 8s",
-          timers, [int(2.0 * m.REFRESH_COST_FACTOR * 1000)])
-    st._cost["/big"] = 3600.0
-    st._refresh_id = None
+    check("a 2s measurement is re-done at most every 8s, start to start",
+          near((m.REFRESH_COST_FACTOR - 1) * 2000), True)
+    st._cost["/big"] = 20.0
+    st._refresh_id, st._refresh_due = None, set()
     timers.clear()
     Col._schedule_refresh(st, ["/big"])
-    check("... capped at REFRESH_MAX_MS", timers, [m.REFRESH_MAX_MS])
+    check("... capped at REFRESH_MAX_MS", near(m.REFRESH_MAX_MS - 20000), True)
 finally:
     m.GLib.timeout_add = real_timeout_add
 
@@ -338,10 +348,12 @@ with tempfile.TemporaryDirectory() as folder:
     st = Stand(_rows=OrderedDict({folder: "info", "/busy": "i2",
                                   "/gone/x": "i3"}),
                _jobs={"/busy": ["x"]}, _scanned={folder},
+               _queued_at={}, _cost={}, _verified={},
                _refresh_due={folder, "/busy", "/gone/x", "/not-a-row"},
                _refresh_id=7,
                _enqueue=lambda p, mt, fi: enqueued.append((p, mt, fi)),
-               _schedule_refresh=lambda paths: again.extend(paths))
+               _schedule_refresh=lambda paths, _soonest: again.extend(paths))
+    bind(st, "_refresh_wait")
     Col._refresh_rows(st)
     check("a changed row is queued with its current mtime and FileInfo",
           enqueued, [(folder, os.lstat(folder).st_mtime_ns, "info")])

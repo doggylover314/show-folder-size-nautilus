@@ -177,7 +177,7 @@ def list_drives():
     return drives
 
 
-def _scan_dir(path):
+def _scan_dir(path, sort_files=True):
     """(real subdirectories, everything else) for `path`, stat-ing nothing.
 
     scandir carries the kernel's d_type, so is_dir() answers straight from the
@@ -189,6 +189,19 @@ def _scan_dir(path):
     list is ever descended into) while still counting each link's own size,
     which is what GIO does and therefore what the Properties window shows.
 
+    Both lists come back in inode-number order, because the caller goes on to
+    stat them in the order it gets them.  On ext4 the inode number says where
+    on the disk a file's details are kept, while a directory lists its entries
+    by a hash of their names, so following that order sends the head of a
+    spinning disk back and forth.  The folder-size-nautilus project reports
+    inode order as several times faster on a hard drive.  It sorts a whole
+    level of the tree at once and this sorts one directory at a time, and we
+    had no such drive to measure either on.  The numbers come with the
+    directory listing, so asking for them costs no syscall.
+
+    Pass `sort_files` as False when the files are not expected to be stat-ed,
+    and only the subdirectories are put in order.
+
     An unreadable directory yields nothing rather than raising.  A drive with
     one root-owned folder on it should still index the other nine.
     """
@@ -198,19 +211,32 @@ def _scan_dir(path):
             for entry in entries:
                 try:
                     if entry.is_dir(follow_symlinks=False):
-                        subdirs.append(entry.name)
+                        subdirs.append(entry)
                     else:
-                        others.append(entry.name)
+                        others.append(entry if sort_files else entry.name)
                 except OSError:
                     continue          # vanished mid-scan; nothing to add
     except OSError:
         pass
-    return subdirs, others
+
+    # Outside the try above, so that a directory which fails part-way still
+    # contributes what was read of it.  Only names leave this function: each
+    # entry carries its full path as well, and the caller holds these lists
+    # for as long as anything below this directory is still being read.
+    subdirs.sort(key=os.DirEntry.inode)
+    if sort_files:
+        others.sort(key=os.DirEntry.inode)
+        others = [entry.name for entry in others]
+    return [entry.name for entry in subdirs], others
 
 
 # Stack frame layout for the traversal below.  A list, not a namedtuple,
 # because the last three fields are mutated in place as children report back.
-_PATH, _MTIME, _SUBDIRS, _FILES, _NEXT, _TOTAL, _REUSABLE = range(7)
+# _PREFIX is the path ready to have a name put after it; there is one lstat
+# per file, and an os.path.join() for each was a measurable part of the run.
+# _CACHED is the entry a refresh may reuse, or None.
+(_PATH, _PREFIX, _MTIME, _CACHED, _SUBDIRS, _FILES,
+ _NEXT, _TOTAL, _REUSABLE) = range(9)
 
 
 def index_tree(root, cross_mounts=False, on_progress=None, known=None,
@@ -245,12 +271,25 @@ def index_tree(root, cross_mounts=False, on_progress=None, known=None,
 
     root_device = root_info.st_dev
 
-    def new_frame(path, info):
-        subdirs, files = _scan_dir(path)
-        return [path, info.st_mtime_ns, subdirs, files, 0, 0, True]
+    def new_frame(path, prefix, info):
+        mtime = info.st_mtime_ns
+        cached = known.get(path) if known is not None else None
+        if cached is not None and cached[0] != mtime:
+            cached = None
+        # With an entry to reuse, the files here are only looked at if
+        # something further down turns out to have changed.  Sorting them in
+        # every directory for the sake of those few made a refresh slower.
+        subdirs, files = _scan_dir(path, sort_files=cached is None)
+        return [path, prefix, mtime, cached, subdirs, files, 0, 0, True]
 
-    stack = [new_frame(root, root_info)]
+    # The root is the only path that can already end in a slash ("/" itself,
+    # or one passed that way).  Joining an empty name adds a slash only where
+    # there is none, and from there down it is always prefix + name.
+    stack = [new_frame(root, os.path.join(root, ""), root_info)]
     scanned = 0
+
+    # Looked up once here rather than once per file below.
+    lstat, is_directory = os.lstat, stat.S_ISDIR
 
     while stack:
         frame = stack[-1]
@@ -258,10 +297,10 @@ def index_tree(root, cross_mounts=False, on_progress=None, known=None,
 
         if position < len(frame[_SUBDIRS]):
             frame[_NEXT] += 1
-            child = os.path.join(frame[_PATH], frame[_SUBDIRS][position])
+            child = frame[_PREFIX] + frame[_SUBDIRS][position]
 
             try:
-                child_info = os.lstat(child)
+                child_info = lstat(child)
             except OSError:
                 # Cannot even look at it.  Its size is unknown rather than
                 # zero, so this directory must not be reused from the cache:
@@ -278,22 +317,20 @@ def index_tree(root, cross_mounts=False, on_progress=None, known=None,
                 frame[_REUSABLE] = False
                 continue
 
-            stack.append(new_frame(child, child_info))
+            stack.append(new_frame(child, child + "/", child_info))
             continue
 
         # Every child has reported in, so this directory can be finished.
         stack.pop()
-        cached = known.get(frame[_PATH]) if known is not None else None
-
-        if cached is not None and cached[0] == frame[_MTIME] \
-                and frame[_REUSABLE]:
-            total = cached[1]
+        if frame[_CACHED] is not None and frame[_REUSABLE]:
+            total = frame[_CACHED][1]
             reused = True
         else:
             total = frame[_TOTAL]
+            prefix = frame[_PREFIX]
             for name in frame[_FILES]:
                 try:
-                    info = os.lstat(os.path.join(frame[_PATH], name))
+                    info = lstat(prefix + name)
                 except OSError:
                     continue
                 # Anything that is not a directory contributes its own
@@ -302,7 +339,7 @@ def index_tree(root, cross_mounts=False, on_progress=None, known=None,
                 # re-check covers the entry having become a real directory
                 # between the scan and now, which would otherwise be counted
                 # here and again as a subdirectory.
-                if not stat.S_ISDIR(info.st_mode):
+                if not is_directory(info.st_mode):
                     total += info.st_size
             reused = False
 

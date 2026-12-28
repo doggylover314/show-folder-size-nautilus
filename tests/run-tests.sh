@@ -37,6 +37,18 @@ run "sort key: numeric ordering, and that it draws as nothing" \
 run "live updates: a change on disk reaches the cell" \
     python3 "${HERE}/test_live_updates.py"
 
+run "delivery: every result reaches its cell, once" \
+    python3 "${HERE}/test_delivery.py"
+
+run "watches: the right folders, and how soon a change is measured" \
+    python3 "${HERE}/test_watches.py"
+
+run "cache files: the same bytes as ever, and a sort key to match" \
+    python3 "${HERE}/test_cache_files.py"
+
+run "index: the same sizes whatever order the disk is read in" \
+    python3 "${HERE}/test_index.py"
+
 run "ABI selection (no network needed)" \
     python3 "${HERE}/test_abi_selection.py"
 

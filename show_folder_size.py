@@ -75,8 +75,9 @@ cache.  v0.6.0 adds two more writes, both one-off, listed below.
 The only side effects are: CPU/IO from directory traversal, memory for the
 result cache (bounded, see CACHE_LIMIT), inotify watches (bounded, see
 MONITOR_LIMIT and DEEP_WATCH_LIMIT), a 20ms timer that runs only while a
-measurement is outstanding (see _pump), the one cache file above, and the
-text drawn in the column.
+measurement is outstanding (see _pump) and a 2ms one that runs only while
+measurements are finishing (see _pump_fast), the one cache file above, and
+the text drawn in the column.
 
 CONFIGURATION
 -------------
@@ -124,13 +125,15 @@ WHY IT IS BUILT THIS WAY (three bugs' worth of hard-won detail)
   PRIORITY_DEFAULT, NOT PRIORITY_DEFAULT_IDLE.  A busy Nautilus main loop can
   defer idle-priority callbacks more or less forever; that starvation is the
   likeliest reason early versions left folders on "Calculating..." with the
-  walk long since finished.
+  walk long since finished.  One callback handles everything that has piled
+  up, a few milliseconds' worth at a time (see _drain).
 
 * Delivery NEVER returns OperationResult.IN_PROGRESS.  Every update returns
   COMPLETE immediately -- with the real size if we know it, otherwise with the
   "Calculating..." placeholder -- and when the measurement lands we write the
-  attribute and call FileInfo.invalidate_extension_info(), which makes Nautilus
-  re-ask.  That second ask hits the cache and renders the number.
+  attribute again with the number in it.  add_string_attribute() stores the
+  value where the cell reads it from and signals that the file changed, which
+  redraws and re-sorts the row; that is all it takes.
 
   This is the third delivery design in this file, so it is worth writing down
   why the obvious one is not used.  The asynchronous protocol
@@ -149,7 +152,14 @@ WHY IT IS BUILT THIS WAY (three bugs' worth of hard-won detail)
   cancel, so cancel_update() has nothing to do and the measurement Cancellable
   that used to hang off it is gone with it.
 
-* The invalidate is retried a few times (see REFRESH_ATTEMPTS).  Retrying
+* What was written is read back (see _on_result), and only if it is not there
+  do we call FileInfo.invalidate_extension_info(), which makes Nautilus ask us
+  for the value again.  This used to be done for every folder, and it doubled
+  the work: two questions from Nautilus per folder, the second one answered
+  with the text the cell already had.  The same goes for a folder that changed
+  while it was being measured, where asking again is what gets it re-measured.
+
+  That invalidate is retried a few times (see REFRESH_ATTEMPTS).  Retrying
   stops the moment Nautilus asks for the value again -- a cache hit clears the
   key -- so this self-terminates rather than looping.  It exists because a
   single invalidate proved unreliable in earlier versions, and a folder that
@@ -239,7 +249,7 @@ import tempfile
 import threading
 import time
 import zlib
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 import gi
 
@@ -262,7 +272,8 @@ import gi
 # and 50.2.2: every symbol this file uses (ColumnProvider.get_columns,
 # InfoProvider.update_file_info/cancel_update, Column and its name/attribute/
 # label/description/xalign properties, OperationResult.COMPLETE, and FileInfo
-# add_string_attribute/get_uri_scheme/get_location/invalidate_extension_info)
+# add_string_attribute/get_string_attribute/get_uri_scheme/get_location/
+# invalidate_extension_info)
 # is present and unchanged in all six.  That is what makes "newest wins" safe:
 # there is no version-conditional code below, because there is no difference
 # to condition on.
@@ -401,13 +412,24 @@ MONITOR_LIMIT = 256       # max directories watched at once (inotify is finite)
 # case where one watch per directory would spend the inotify budget fastest.
 DEEP_SCAN_LIMIT = 32      # directories per folder, beyond which: top only
 DEEP_WATCH_LIMIT = 512    # total watches below displayed folders (LRU)
-# A changed folder is re-measured this soon at the earliest, and never more
-# often than REFRESH_COST_FACTOR times as long as its last measurement took.
-# The second bound is what stops a long download into a large folder from
-# keeping one worker permanently busy re-measuring it.
+# A changed folder is re-measured no more often than this, nor more often than
+# REFRESH_COST_FACTOR times as long as its last measurement took.  The second
+# bound is what stops a long download into a large folder from keeping one
+# worker permanently busy re-measuring it.  Both count from the folder's last
+# measurement, so the first change after a quiet spell shows right away.
 REFRESH_MIN_MS = 1000
 REFRESH_COST_FACTOR = 4
 REFRESH_MAX_MS = 30000
+REFRESH_GROUP_MS = 100    # wait this long for the rest of a burst of changes
+# Watches are created in batches, a moment after they are asked for.  Opening a
+# folder with thousands of subfolders asks for thousands, one row at a time,
+# and all but the last MONITOR_LIMIT are evicted again within the same second.
+# Creating each one at once cost up to half a second of a frozen window.
+# The first few are still created at once, so that in an ordinary folder there
+# is no moment between measuring a row and watching it.
+WATCHES_AT_ONCE = 64      # this many right away, then...
+WATCH_DELAY_MS = 50       # between batches, and before the first
+WATCH_BUDGET_S = 0.008    # main-thread time one batch may take
 # A cached total that is known to be out of date, but still worth showing
 # while its replacement is measured.  No real directory has this mtime, so it
 # can never be served as a cache hit, and the loader already reads it.
@@ -427,6 +449,13 @@ VERIFIED_LIMIT = 100000   # folders whose last check time is remembered (LRU)
 # the GIL this often, for this long, so worker threads can run.  See _pump.
 PUMP_INTERVAL_MS = 20
 PUMP_SLEEP_S = 0.001
+# And this often on top of that while measurements keep finishing, until this
+# many ticks have gone by without one.  See _pump_fast.
+PUMP_FAST_INTERVAL_MS = 2
+PUMP_FAST_QUIET_TICKS = 10
+# How long the main thread may spend on finished work in one go, before it
+# sees to input again.  See _drain.
+DRAIN_BUDGET_S = 0.008
 SAVE_DELAY_S = 10         # quiet period before the cache is written to disk
 WORKER_BACKOFF_S = 0.1    # pause after an unexpected worker error, see below
 
@@ -549,7 +578,11 @@ def shard_for(path):
     every entry would be written to one file and then looked for in another.
     crc32 is stable, fast, and its distribution is fine for buckets.
     """
-    parent = os.path.dirname(path) or path
+    return _shard_of_parent(os.path.dirname(path) or path)
+
+
+def _shard_of_parent(parent):
+    """The hash behind shard_for(), for callers that have the parent."""
     return zlib.crc32(parent.encode("utf-8", "surrogateescape")) % SHARD_COUNT
 
 
@@ -767,6 +800,13 @@ def _numeric_sort_enabled():
 NUMERIC_SORT = _numeric_sort_enabled()
 
 
+# The four digits for every possible byte, so that sort_key() looks up eight
+# pieces instead of working out 32 digits.  It runs for every cell drawn.
+_SORT_KEY_PIECES = tuple(
+    "".join(SORT_DIGITS[(byte >> shift) & 3] for shift in (6, 4, 2, 0))
+    for byte in range(256))
+
+
 def sort_key(num_bytes):
     """Fixed-width, invisible, big-endian base-4 encoding of `num_bytes`.
 
@@ -776,13 +816,13 @@ def sort_key(num_bytes):
     SORT_KEY_DIGITS long, so digit N of one key is always compared against
     digit N of the other.
     """
-    value = max(0, min(int(num_bytes), SORT_KEY_MAX))
-    digits = []
-    for _ in range(SORT_KEY_DIGITS):
-        digits.append(SORT_DIGITS[value & 3])
-        value >>= 2
-    digits.reverse()
-    return "".join(digits)
+    value = int(num_bytes)
+    if value < 0:
+        value = 0
+    elif value > SORT_KEY_MAX:
+        value = SORT_KEY_MAX
+    return "".join([_SORT_KEY_PIECES[byte] for byte in
+                    value.to_bytes(SORT_KEY_DIGITS // 4, "big")])
 
 
 def cell_value(num_bytes, text=None):
@@ -919,6 +959,40 @@ def directory_size(path, cancellable=None):
 # is not retried on every single redraw.
 
 
+def _read_raw_cache(path):
+    """(format, raw rows) of a cache file, or (None, {}) if it is not one."""
+    if not path:
+        return None, {}
+
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        return None, {}
+
+    if not isinstance(raw, dict) or "format" not in raw:
+        return None, {}
+    return raw.get("format"), raw.get("entries") or {}
+
+
+def _add_rows(entries, rows):
+    """Convert raw JSON rows and put them into `entries`."""
+    for key, value in rows.items():
+        # Every row this project writes is a list of two ints, and there can
+        # be a million of them, so those skip the conversions below.  Exact
+        # types, because True is an int as far as isinstance() is concerned.
+        if type(value) is list and len(value) == 2:
+            mtime_ns, num_bytes = value
+            if type(mtime_ns) is int and type(num_bytes) is int:
+                entries[key] = (mtime_ns, num_bytes)
+                continue
+        try:
+            mtime_ns, num_bytes = value
+            entries[str(key)] = (int(mtime_ns), int(num_bytes))
+        except (TypeError, ValueError):
+            continue          # skip the bad row, keep the good ones
+
+
 def read_cache_file(path):
     """(format, entries) for a cache file, whatever version wrote it.
 
@@ -929,27 +1003,10 @@ def read_cache_file(path):
     older version is the entire point of the upgrade path, and a loader that
     refuses to look at one cannot offer to import it.
     """
+    version, rows = _read_raw_cache(path)
     entries = OrderedDict()
-    if not path:
-        return None, entries
-
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
-        return None, entries
-
-    if not isinstance(raw, dict) or "format" not in raw:
-        return None, entries
-
-    for key, value in (raw.get("entries") or {}).items():
-        try:
-            mtime_ns, num_bytes = value
-            entries[str(key)] = (int(mtime_ns), int(num_bytes))
-        except (TypeError, ValueError):
-            continue          # skip the bad row, keep the good ones
-
-    return raw.get("format"), entries
+    _add_rows(entries, rows)
+    return version, entries
 
 
 def read_cache_any(path):
@@ -1000,7 +1057,7 @@ def load_cache():
     entries = OrderedDict()
     files = 0
     for candidate in [CACHE_PATH] + [shard_path(i) for i in range(SHARD_COUNT)]:
-        version, found = read_cache_file(candidate)
+        version, rows = _read_raw_cache(candidate)
         if version is None:
             continue
         if version != CACHE_FORMAT:
@@ -1009,7 +1066,7 @@ def load_cache():
             _log("%s is format %r, this version wants %d; ignoring it"
                  % (candidate, version, CACHE_FORMAT))
             continue
-        entries.update(found)
+        _add_rows(entries, rows)
         files += 1
 
     if files:
@@ -1080,6 +1137,40 @@ def find_existing_caches():
     return found
 
 
+# How many rows are turned into JSON at a time.  json.dumps() is C code that
+# holds the GIL until it returns, and this runs on a thread inside nautilus,
+# where that means a frozen window: 4ms for the 10,000 rows of a full cache's
+# shard, 44ms for a lopsided one of 100,000.  This many take under 1ms.
+JSON_CHUNK_ROWS = 2000
+
+
+def _json_pieces(payload):
+    """Yield json.dumps(payload) in pieces, a long "entries" split by rows.
+
+    Joined up, the pieces are exactly what one json.dumps() call returns.
+    """
+    rows = payload.get("entries") if isinstance(payload, dict) else None
+    # Splitting relies on the rows being the last thing in the payload.
+    if (not isinstance(rows, dict) or len(rows) <= JSON_CHUNK_ROWS or
+            list(payload)[-1] != "entries"):
+        yield json.dumps(payload)
+        return
+
+    # '{"format": 2, "entries": {}}' without its last two braces.
+    yield json.dumps({**payload, "entries": {}})[:-2]
+    separator = ""
+    chunk = {}
+    for key, value in rows.items():
+        chunk[key] = value
+        if len(chunk) == JSON_CHUNK_ROWS:
+            yield separator + json.dumps(chunk)[1:-1]
+            separator = ", "
+            chunk = {}
+    if chunk:
+        yield separator + json.dumps(chunk)[1:-1]
+    yield "}}"
+
+
 def _write_json_atomic(path, payload):
     """Write one JSON file atomically.  Never raises; returns success.
 
@@ -1103,7 +1194,10 @@ def _write_json_atomic(path, payload):
         except Exception:
             os.close(fd)
             raise
-        json.dump(payload, handle)
+        # Not json.dump(): that one always uses the pure Python encoder, which
+        # takes nearly three times as long as the C one behind json.dumps().
+        for piece in _json_pieces(payload):
+            handle.write(piece)           # lets go of the GIL while it writes
         handle.flush()
         os.fsync(handle.fileno())
         handle.close()
@@ -1127,6 +1221,11 @@ def _write_json_atomic(path, payload):
                 pass
 
 
+# Parent directories whose shard save_cache() remembers while it runs.  Bounded
+# because a cache at CACHE_LIMIT can have hundreds of thousands of them.
+SHARD_MEMO_LIMIT = 65536
+
+
 def save_cache(entries, shards=None):
     """Write the cache.  Never raises.
 
@@ -1144,12 +1243,32 @@ def save_cache(entries, shards=None):
     pairs = entries.items() if hasattr(entries, "items") else entries
     wanted = None if shards is None else set(shards)
 
+    # Every entry has to be looked at even when one shard is wanted, so this
+    # loop is most of the work of a small save.  Siblings share a shard, so it
+    # is worked out once per parent: the text up to and including the last
+    # slash, which is all that os.path.dirname() goes by.
     buckets = {}
-    for path, (mtime, size) in pairs:
-        index = shard_for(path)
+    known = {}
+    for path, value in pairs:
+        mtime, size = value
+        parent = path[:path.rfind("/") + 1]
+        index = known.get(parent)
+        if index is None:
+            if parent:
+                # What dirname() does: drop the trailing slashes, unless
+                # there is nothing else.
+                index = _shard_of_parent(parent.rstrip("/") or parent)
+                if len(known) >= SHARD_MEMO_LIMIT:
+                    known.clear()
+                known[parent] = index
+            else:
+                index = shard_for(path)   # no slash: keyed on the whole name
         if wanted is not None and index not in wanted:
             continue
-        buckets.setdefault(index, {})[path] = [mtime, size]
+        # A tuple is written exactly like a list, so the usual case needs no
+        # copy.
+        buckets.setdefault(index, {})[path] = \
+            value if type(value) is tuple else [mtime, size]
 
     succeeded = True
     written = 0
@@ -1214,6 +1333,13 @@ class ShowFolderSizeColumn(GObject.GObject,
         self._queued_at = {}          # path -> monotonic seconds
         self._requeues = {}           # path -> times the watchdog re-queued it
         self._awaiting_reread = set()  # paths nudged but not yet re-asked for
+        # The way back from the workers, so these two are touched from every
+        # thread: (callback, args) for the main thread to run, and whether a
+        # _drain is on its way to do so.  See _hand_over.
+        self._inbox = deque()
+        self._drain_due = False
+        self._pump_fast_id = None
+        self._pump_fast_quiet = 0       # its ticks since anything finished
         self._monitors = OrderedDict()  # path -> Gio.FileMonitor (LRU)
         # Folders currently shown as rows, so that a change underneath one
         # can be pushed back into its cell -- see _on_fs_change for why that
@@ -1226,6 +1352,12 @@ class ShowFolderSizeColumn(GObject.GObject,
         self._refresh_due = set()       # rows to re-measure at the next tick
         self._refresh_id = None
         self._deep = OrderedDict()      # path -> Gio.FileMonitor (LRU)
+        # In both _monitors and _deep, None stands for a watch that has been
+        # asked for but not created yet -- see _create_watches.
+        self._watch_id = None           # timer that creates them
+        self._watch_since = 0           # wall clock ns when it was started
+        self._watch_free = WATCHES_AT_ONCE   # may still be created right away
+        self._refresh_at = 0.0          # monotonic time _refresh_id is due
         self._scanned = set()           # rows whose trees have been listed
         self._scans_pending = 0         # scan jobs not yet back on this thread
         self._saves_pending = 0         # save threads not yet back
@@ -1498,8 +1630,17 @@ class ShowFolderSizeColumn(GObject.GObject,
         self._awaiting_reread.discard(path)
 
     def _pump_start(self):
+        """Main thread: work was queued, or some of it has just finished."""
         if self._pump_id is None:
             self._pump_id = GLib.timeout_add(PUMP_INTERVAL_MS, self._pump)
+        self._pump_fast_quiet = 0
+        if self._pump_fast_id is None:
+            # Below the priority of input and drawing: this one is for the
+            # moments the main thread has nothing to do.  When it is busy,
+            # _pump still gets its turn.
+            self._pump_fast_id = GLib.timeout_add(
+                PUMP_FAST_INTERVAL_MS, self._pump_fast,
+                priority=GLib.PRIORITY_DEFAULT_IDLE)
 
     def _busy(self):
         return (bool(self._jobs) or self._scans_pending > 0
@@ -1538,6 +1679,26 @@ class ShowFolderSizeColumn(GObject.GObject,
         time.sleep(PUMP_SLEEP_S)
         return GLib.SOURCE_CONTINUE
 
+    def _pump_fast(self):
+        """Main thread: the same as _pump, more often, while it pays off.
+
+        At one tick every PUMP_INTERVAL_MS, a worker that finishes while the
+        main thread is idle waits up to that long to say so.  Measured with a
+        main loop that holds the GIL the way nautilus-python's does: one
+        small folder took 20.6ms from question to answer, and takes 2.3ms
+        with this.  So tick much faster while results keep coming, and stop
+        after PUMP_FAST_QUIET_TICKS without one: then the workers are inside
+        long measurements, which run without the GIL, and _pump on its own is
+        enough, at the price it always had.
+        """
+        self._pump_fast_quiet += 1
+        if (self._pump_fast_quiet > PUMP_FAST_QUIET_TICKS
+                or not self._busy()):
+            self._pump_fast_id = None
+            return GLib.SOURCE_REMOVE
+        time.sleep(PUMP_SLEEP_S)
+        return GLib.SOURCE_CONTINUE
+
     def _start_workers(self):
         """Ensure WORKER_COUNT live workers, replacing any that have died.
 
@@ -1561,7 +1722,7 @@ class ShowFolderSizeColumn(GObject.GObject,
         """Worker thread: measure, then hand the result to the main thread.
 
         Touches no GTK/Nautilus object -- the only crossing point back is
-        GLib.idle_add(), which is documented as thread-safe.
+        _hand_over().
 
         The entire body is guarded.  Anything that escapes here kills this
         thread permanently and silently, and four such deaths leave the queue
@@ -1571,13 +1732,20 @@ class ShowFolderSizeColumn(GObject.GObject,
             try:
                 job = self._work_queue.get()
                 if job[0] == "scan":
-                    GLib.idle_add(self._on_scanned, job[1],
-                                  _small_tree(job[1], DEEP_SCAN_LIMIT),
-                                  priority=GLib.PRIORITY_DEFAULT)
+                    # A row that is gone by now gets no watches, so do not
+                    # read its tree.  Only a lookup, so safe from here; and
+                    # if the row comes back it is scanned anew, because
+                    # whatever drops a row forgets that it was scanned.
+                    root = job[1]
+                    found = []
+                    if root in self._rows:
+                        found = _small_tree(root, DEEP_SCAN_LIMIT)
+                    self._hand_over(self._on_scanned, root, found)
                     continue
                 _kind, path, mtime_ns = job
                 started = time.monotonic()
-                _log("start %s" % (path,))
+                if _DEBUG:
+                    _log("start %s" % (path,))
 
                 try:
                     num_bytes = directory_size(path)
@@ -1588,25 +1756,78 @@ class ShowFolderSizeColumn(GObject.GObject,
                     _log("measure of %s failed: %r" % (path, exc))
                     num_bytes = -1
 
-                _log("measured %s in %.2fs -> %s"
-                     % (path, time.monotonic() - started,
-                        format_size(num_bytes) if num_bytes >= 0 else "failed"))
-                # PRIORITY_DEFAULT, not PRIORITY_DEFAULT_IDLE: a busy Nautilus
-                # main loop will starve idle-priority callbacks indefinitely.
-                GLib.idle_add(self._on_result, path, mtime_ns, num_bytes,
-                              time.monotonic() - started,
-                              priority=GLib.PRIORITY_DEFAULT)
+                seconds = time.monotonic() - started
+                if _DEBUG:
+                    _log("measured %s in %.2fs -> %s"
+                         % (path, seconds, format_size(num_bytes)
+                            if num_bytes >= 0 else "failed"))
+                self._hand_over(self._on_result, path, mtime_ns, num_bytes,
+                                seconds)
             except Exception as exc:                  # never let a worker die
                 _log("worker recovered from %r" % (exc,))
                 # Everything above is already guarded, so reaching here means
-                # the queue or idle_add itself failed.  If that is persistent,
+                # the queue or _hand_over itself failed.  If that is persistent,
                 # an unpaused loop spins a core at 100% inside the file
                 # manager and the only symptom is a hot laptop.  Surviving is
                 # the point; surviving quietly and cheaply is the whole point.
                 time.sleep(WORKER_BACKOFF_S)
 
+    def _hand_over(self, callback, *args):
+        """Worker thread: have the main thread run callback(*args), soon.
+
+        One _drain for everything that is waiting, rather than a main loop
+        source per result.  GLib.idle_add() is documented as thread-safe, and
+        so are a deque's append and popleft.
+
+        Append first, look at the flag second; _drain clears the flag first
+        and looks at the deque second.  So whichever way the two interleave,
+        one of them sees the other.  The worst that can happen is a _drain
+        too many, which finds nothing to do.
+        """
+        self._inbox.append((callback, args))
+        if self._drain_due:
+            return
+        self._drain_due = True
+        try:
+            # PRIORITY_DEFAULT, not PRIORITY_DEFAULT_IDLE: a busy Nautilus
+            # main loop will starve idle-priority callbacks indefinitely.
+            GLib.idle_add(self._drain, priority=GLib.PRIORITY_DEFAULT)
+        except Exception:
+            self._drain_due = False     # or nothing would be delivered again
+            raise
+
+    def _drain(self):
+        """Main thread: run what the workers handed over.
+
+        For DRAIN_BUDGET_S at most, then the main loop gets a turn -- clicks,
+        keys, timers -- before the rest.  Results can arrive as fast as they
+        are handled here, and going on until there are none left would leave
+        the window deaf meanwhile.
+        """
+        self._pump_start()                      # workers are finishing things
+        deadline = time.monotonic() + DRAIN_BUDGET_S
+        while time.monotonic() < deadline:
+            try:
+                callback, args = self._inbox.popleft()
+            except IndexError:
+                self._drain_due = False         # before the check: see above
+                if not self._inbox:
+                    return GLib.SOURCE_REMOVE
+                self._drain_due = True
+                continue
+            try:
+                callback(*args)
+            except Exception:
+                # Where an exception from a GLib callback would have gone
+                # anyway.  It must not take the rest of the inbox with it.
+                try:
+                    sys.excepthook(*sys.exc_info())
+                except Exception:
+                    pass
+        return GLib.SOURCE_CONTINUE
+
     def _on_result(self, path, mtime_ns, num_bytes, seconds=0.0):
-        """Main thread: cache the answer, then get Nautilus to re-read it."""
+        """Main thread: cache the answer, and put it in the cell."""
         if path in self._rows:
             self._cost[path] = seconds
         self._verified[path] = time.monotonic()
@@ -1631,16 +1852,64 @@ class ShowFolderSizeColumn(GObject.GObject,
         self._requeues.pop(path, None)
         # A re-queued job can land twice.  The second arrival finds no
         # waiters, updates the cache (harmlessly, with the same answer) and
-        # nudges nobody, which is exactly what should happen.
+        # touches no cell, which is exactly what should happen.
         file_infos = self._jobs.pop(path, [])
-        for file_info in file_infos:
-            file_info.add_string_attribute(ATTRIBUTE, text)
+        if not file_infos:
+            return GLib.SOURCE_REMOVE
 
-        if file_infos:
+        # The folder being viewed has to outlast the rows in it: with more
+        # rows than MONITOR_LIMIT, each one watched above pushes out the
+        # watch that was used longest ago.  See _resolve for what it is for.
+        self._watch(os.path.dirname(path))
+
+        missed = [file_info for file_info in file_infos
+                  if not self._write_cell(file_info, text)]
+
+        # Until the watch above there was nothing to say that the folder
+        # changed while it was being measured.  If it did, this number is
+        # already old: have Nautilus ask again, and if the folder is still on
+        # screen it does, and _resolve sees the new mtime and re-measures.
+        try:
+            changed = os.lstat(path).st_mtime_ns != mtime_ns
+        except OSError:
+            changed = True                      # gone; _resolve blanks it
+        if changed:
+            missed = file_infos
+
+        if missed:
             self._awaiting_reread.add(path)
-            self._nudge(path, file_infos, 1)
+            self._nudge(path, missed, 1)
 
         return GLib.SOURCE_REMOVE
+
+    def _write_cell(self, file_info, text):
+        """Put `text` in a row's cell.  True if it is certainly there.
+
+        add_string_attribute() stores the value where the cell reads it, and
+        then tells the view that the file changed, which redraws and re-sorts
+        the row.  (nautilus-file.c, add_string_attribute() and
+        nautilus_file_get_string_attribute_q(); the same in Nautilus 3.36.3,
+        42.6, 46.4 and 50.0.)  So reading it back is enough to know, and a
+        cell that already says this is best left alone: telling the view
+        about a change that is none only makes it sort and draw for nothing.
+        """
+        if self._cell_text(file_info) == text:
+            return True
+        try:
+            file_info.add_string_attribute(ATTRIBUTE, text)
+        except Exception as exc:
+            _log("writing a cell failed: %r" % (exc,))
+            return False
+        return self._cell_text(file_info) == text
+
+    @staticmethod
+    def _cell_text(file_info):
+        """What a row's cell says now, or None if that cannot be told."""
+        try:
+            return file_info.get_string_attribute(ATTRIBUTE)
+        except Exception as exc:
+            _log("reading a cell failed: %r" % (exc,))
+            return None
 
     # -- persistence ---------------------------------------------------------
 
@@ -1733,22 +2002,28 @@ class ShowFolderSizeColumn(GObject.GObject,
     # -- filesystem monitoring -----------------------------------------------
 
     def _watch(self, path):
-        """Watch `path` for changes, bounded and least-recently-used."""
+        """Watch `path` for changes, bounded and least-recently-used.
+
+        This takes the place in the LRU order.  Unless there are only a few,
+        _create_watches does the expensive part shortly afterwards, for the
+        places still held by then.
+        """
         if path in self._monitors:
             self._monitors.move_to_end(path)
             return
         # Promote rather than duplicate: a folder watched from below as part
         # of a small tree has become a row, and two monitors on one directory
         # would report every change twice.
-        monitor = self._deep.pop(path, None) or self._new_monitor(path)
-        if monitor is None:
-            return
+        monitor = self._deep.pop(path, None)
         self._monitors[path] = monitor
+        if monitor is None:
+            self._fill_place(self._monitors, path)
 
         while len(self._monitors) > MONITOR_LIMIT:
             old_path, old_monitor = self._monitors.popitem(last=False)
-            old_monitor.cancel()
-            _log("stopped watching %s (limit reached)" % old_path)
+            if old_monitor is not None:
+                old_monitor.cancel()
+                _log("stopped watching %s (limit reached)" % old_path)
 
     def _watch_deep(self, path):
         """Watch a directory BELOW a row, in its own LRU budget.
@@ -1761,21 +2036,84 @@ class ShowFolderSizeColumn(GObject.GObject,
         if path in self._deep:
             self._deep.move_to_end(path)
             return
-        monitor = self._new_monitor(path)
-        if monitor is None:
-            return
-        self._deep[path] = monitor
+        self._deep[path] = None
+        self._fill_place(self._deep, path)
 
         while len(self._deep) > DEEP_WATCH_LIMIT:
             _old_path, old_monitor = self._deep.popitem(last=False)
-            old_monitor.cancel()
+            if old_monitor is not None:
+                old_monitor.cancel()
+
+    def _fill_place(self, watches, path):
+        """Create the monitor for a None in `watches`, now or in a moment."""
+        if self._watch_free > 0:
+            self._watch_free -= 1
+            watches[path] = self._new_monitor(path)
+            if watches[path] is None:
+                del watches[path]         # so that a later _watch tries again
+        # Also when nothing waits: _create_watches is what allows more to be
+        # created at once again.  PRIORITY_DEFAULT, which is what timeout_add
+        # uses: an idle callback would be starved by a busy Nautilus for as
+        # long as it is busy.
+        if self._watch_id is None:
+            self._watch_since = time.time_ns()
+            self._watch_id = GLib.timeout_add(WATCH_DELAY_MS,
+                                              self._create_watches)
+
+    def _create_watches(self):
+        """Timer: create the monitors that were asked for and not evicted.
+
+        Newest first.  The folder being viewed is touched again for every row
+        in it, so it is always among the first, and in a folder still being
+        loaded the oldest are the ones about to be evicted anyway.
+        """
+        deadline = time.monotonic() + WATCH_BUDGET_S
+        for watches in (self._monitors, self._deep):
+            waiting = [path for path, monitor in reversed(watches.items())
+                       if monitor is None]
+            for path in waiting:
+                self._create_watch(watches, path)
+                if time.monotonic() >= deadline:
+                    return GLib.SOURCE_CONTINUE     # the rest next time
+        self._watch_id = None
+        self._watch_free = WATCHES_AT_ONCE
+        return GLib.SOURCE_REMOVE
+
+    def _create_watch(self, watches, path):
+        """Replace one None in `watches` by a monitor, or drop it."""
+        changed_ns = 0
+        try:
+            changed_ns = os.stat(path).st_mtime_ns
+        except (FileNotFoundError, NotADirectoryError):
+            # Deleted while it waited.  GIO would accept the path all the
+            # same, and hold a slot for a folder that is not there.
+            del watches[path]
+            return
+        except (OSError, ValueError):
+            pass                          # not ours to judge; let GIO try
+
+        monitor = self._new_monitor(path)
+        if monitor is None:
+            del watches[path]             # so that a later _watch tries again
+            return
+        watches[path] = monitor
+
+        # Something added or deleted in there while the watch was waiting
+        # raised no event, so treat it as one.  The 10ms are because file
+        # times come from a clock that ticks only every few of them, and the
+        # upper bound is for folders dated in the future.
+        if self._watch_since - 10_000_000 <= changed_ns <= time.time_ns():
+            self._on_fs_change(monitor, Gio.File.new_for_path(path), None,
+                               Gio.FileMonitorEvent.CHANGED)
 
     def _new_monitor(self, path):
         try:
             monitor = Gio.File.new_for_path(path).monitor_directory(
                 Gio.FileMonitorFlags.WATCH_MOVES, None)
-        except GLib.Error as error:
-            _log("cannot watch %s: %s" % (path, error.message))
+        except Exception as error:
+            # Not only GLib.Error: anything that got out of the timer would
+            # end it, and with it every watch still waiting to be created.
+            _log("cannot watch %s: %s" % (path, error))
             return None
         monitor.connect("changed", self._on_fs_change)
         return monitor
@@ -1785,7 +2123,7 @@ class ShowFolderSizeColumn(GObject.GObject,
 
         On a worker because even a bounded listing is directory reads, and
         _resolve runs on the GTK main thread.  The monitors themselves are
-        created back on the main thread in _on_scanned: a GFileMonitor emits
+        created back on the main thread, after _on_scanned: a GFileMonitor emits
         "changed" in the main context of the thread that created it, and a
         worker thread has no main loop to deliver it to.
         """
@@ -1809,7 +2147,9 @@ class ShowFolderSizeColumn(GObject.GObject,
             # eviction happens to reach them.
             prefix = root.rstrip(os.sep) + os.sep
             for path in [p for p in self._deep if p.startswith(prefix)]:
-                self._deep.pop(path).cancel()
+                monitor = self._deep.pop(path)
+                if monitor is not None:
+                    monitor.cancel()
             _log("%s has more than %d folders; watching it at the top only"
                  % (root, DEEP_SCAN_LIMIT))
             return GLib.SOURCE_REMOVE
@@ -1906,48 +2246,85 @@ class ShowFolderSizeColumn(GObject.GObject,
             _log("%s changed; %d cached total(s) out of date" % (path, changed))
         self._schedule_refresh(affected[1:] if gone else affected)
 
-    def _schedule_refresh(self, paths):
+    def _refresh_wait(self, path, now):
+        """Seconds until the row `path` may be measured again; <= 0 is now.
+
+        The interval grows with what the last measurement cost, so a big
+        folder is re-measured less often than a small one and never keeps a
+        worker permanently busy.  It runs from the START of that measurement:
+        from its end, a folder that takes 2s would be updated every 10s
+        during a download instead of every 8s.
+        """
+        cost = self._cost.get(path, 0.0)
+        interval = min(REFRESH_MAX_MS,
+                       max(REFRESH_MIN_MS,
+                           cost * REFRESH_COST_FACTOR * 1000)) / 1000.0
+        if path in self._jobs:
+            # Being measured right now, so there is nothing to do but look
+            # again later: when the interval is up, and if it is still being
+            # measured then, a whole interval after that.
+            wait = self._queued_at.get(path, now) + interval - now
+            return wait if wait > 0 else interval
+        checked = self._verified.get(path)
+        if checked is None:
+            return 0.0                    # never measured in this session
+        return checked - cost + interval - now
+
+    def _schedule_refresh(self, paths, soonest=REFRESH_GROUP_MS / 1000.0):
         """Re-measure the rows among `paths`, throttled.
 
         Throttled, not debounced.  A debounce waits for quiet, so a folder
         receiving a long download would show its old size until the download
-        finished; a throttle updates it as it goes.  The interval grows with
-        what the last measurement cost, so a big folder is re-measured less
-        often than a small one and never keeps a worker permanently busy.
+        finished; a throttle updates it as it goes.  And throttled from the
+        last measurement, not from the change: a folder that has been quiet
+        for longer than its interval only waits REFRESH_GROUP_MS.
+
+        There is one timer, set for whichever row may be measured first, and
+        _refresh_rows leaves the others for later.  So a big folder waiting
+        out its 30 seconds does not hold up a small one beside it.
         """
-        due = [path for path in paths if path in self._rows]
+        # A row that is already due has been counted in the pending timer.
+        due = [path for path in paths
+               if path in self._rows and path not in self._refresh_due]
         if not due:
             return
         self._refresh_due.update(due)
+        now = time.monotonic()
+        wait = max(soonest,
+                   min(self._refresh_wait(path, now) for path in due))
         if self._refresh_id is not None:
-            return
-        slowest = max(self._cost.get(path, 0.0) for path in self._refresh_due)
-        delay_ms = int(min(REFRESH_MAX_MS,
-                           max(REFRESH_MIN_MS,
-                               slowest * REFRESH_COST_FACTOR * 1000)))
-        self._refresh_id = GLib.timeout_add(delay_ms, self._refresh_rows)
+            if now + wait >= self._refresh_at:
+                return
+            GLib.source_remove(self._refresh_id)
+        self._refresh_at = now + wait
+        # Rounded up: a timer that is a fraction early would find the row not
+        # quite allowed yet and have to be set again.
+        self._refresh_id = GLib.timeout_add(int(wait * 1000) + 1,
+                                            self._refresh_rows)
 
     def _refresh_rows(self):
-        """Timer: queue a fresh measurement for each row that changed.
+        """Timer: queue a fresh measurement for each changed row it may.
 
         This queues the work directly instead of calling
         invalidate_extension_info() and waiting for Nautilus to ask, which
         is the round trip that proved unreliable enough to need _nudge.  The
-        cell keeps its old number meanwhile; _on_result writes the new one
-        and nudges, exactly as for any other measurement.
+        cell keeps its old number meanwhile; _on_result writes the new one,
+        exactly as for any other measurement.
         """
         self._refresh_id = None
         due, self._refresh_due = self._refresh_due, set()
-        busy = []
+        now = time.monotonic()
+        later = []
         for path in due:
             file_info = self._rows.get(path)
             if file_info is None:
                 continue
-            if path in self._jobs:
+            if self._refresh_wait(path, now) > 0:
+                # Either measured too recently, or being measured right now.
                 # A measurement already in flight may have started before
                 # the change and would cache the old answer.  Come back for
                 # this one once it lands rather than joining it.
-                busy.append(path)
+                later.append(path)
                 continue
             try:
                 mtime_ns = os.lstat(path).st_mtime_ns
@@ -1955,12 +2332,16 @@ class ShowFolderSizeColumn(GObject.GObject,
                 continue                          # gone; its event says so
             self._scanned.discard(path)           # it may have new folders
             self._enqueue(path, mtime_ns, file_info)
-        if busy:
-            self._schedule_refresh(busy)
+        if later:
+            # Their burst is over, so there is nothing left to group.
+            self._schedule_refresh(later, 0.0)
         return GLib.SOURCE_REMOVE
 
     def _nudge(self, path, file_infos, attempt):
         """Ask Nautilus to re-read the value, retrying a bounded few times.
+
+        Only for a cell that did not take the value when it was written, or a
+        folder that changed while it was being measured; see _on_result.
 
         invalidate_extension_info() makes Nautilus call us again, and that
         call hits the cache and renders the real size.  A single invalidate
