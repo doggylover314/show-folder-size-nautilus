@@ -923,7 +923,21 @@ class Tracker:
                     return True
         return False
 
+    def _check_root(self):
+        """The followed directory may have been deleted without a word: while
+        some program still has it open, inotify does not report that."""
+        if self.root.ino:
+            try:
+                info = os.stat(self.root_path)
+                same = (info.st_dev, info.st_ino) == (self.device,
+                                                      self.root.ino)
+            except OSError:
+                same = False
+            if not same:
+                self.root_lost = True
+
     def answer(self, request):
+        self._check_root()
         ask = request.get("ask")
         if ask == "status":
             return self._status()
@@ -1127,7 +1141,7 @@ class Server:
             request = json.loads(line)
             answer = self.tracker.answer(request) \
                 if isinstance(request, dict) else {"error": "not an object"}
-        except ValueError:
+        except (ValueError, RecursionError):
             answer = {"error": "not JSON"}
         return json.dumps(answer).encode("ascii") + b"\n"
 

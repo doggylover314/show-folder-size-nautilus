@@ -20,6 +20,9 @@ would be in use.  One result per line, as JSON.
 What is right is decided by the app's own code: index_tree() from
 show-folder-size-index, and directory_size() from show_folder_size.py for the
 comparison of processor time.  That needs PyGObject.
+
+--tracker PROGRAM measures another version of the tracker, in any language.
+README.md says what it has to understand.
 """
 
 import argparse
@@ -47,6 +50,7 @@ sys.path[:0] = [HERE, os.path.join(REPO, "tests")]
 import tracker                          # noqa: E402
 
 _libc = ctypes.CDLL(None, use_errno=True)
+TRACKER = [sys.executable, os.path.join(HERE, "tracker.py")]
 
 
 def load_index():
@@ -72,8 +76,7 @@ class Running:
         self.socket = os.path.join(self.box, "s")
         self.started = time.monotonic()
         self.process = subprocess.Popen(
-            [sys.executable, os.path.join(HERE, "tracker.py"), root,
-             "--socket", self.socket, *map(str, options)])
+            TRACKER + [root, "--socket", self.socket, *map(str, options)])
         self.client = None
 
     def __enter__(self):
@@ -886,7 +889,11 @@ def main():
     parser.add_argument("--samples", type=int, default=60)
     parser.add_argument("--idle", type=float, default=30)
     parser.add_argument("--tree")
+    parser.add_argument("--tracker", metavar="PROGRAM",
+                        help="measure this one instead of tracker.py")
     options = parser.parse_args()
+    if options.tracker:
+        TRACKER[:] = [os.path.abspath(options.tracker)]
     if options.what == "app-loop":
         app_loop(*options.trees)
         return

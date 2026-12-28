@@ -19,6 +19,7 @@ python3 tracker.py --ask ~/Downloads  # in another terminal
 python3 tracker.py --status
 
 python3 test_tracker.py               # 79 checks, about 15 seconds
+python3 check_any.py                  # 93 more, for any version, 30 seconds
 python3 measure.py correctness        # and delay, memory, processor, start,
                                       # limit, flood, recovery
 ```
@@ -29,6 +30,39 @@ folder below `--work` and deletes that again.
 
 Each answer has a status: `exact`, `partial` (something could not be read),
 `not followed` (not enough watches) or `catching up`.
+
+## Writing another version
+
+Any program can take the place of `tracker.py`. `check_any.py` and `measure.py`
+see it from the outside only:
+
+```bash
+python3 check_any.py ./my-tracker
+python3 measure.py correctness --tracker ./my-tracker
+```
+
+**Command line.** `PROGRAM DIRECTORY --socket PATH [--max-watches N]
+[--recheck SECONDS]` runs until SIGTERM, which ends it and removes the socket.
+`PROGRAM --socket PATH --ask DIRECTORY` and `--status` ask a running one and
+print its answer. `--max-watches` is half of
+`/proc/sys/fs/inotify/max_user_watches` if not given, `--recheck` is 30. If one
+is running already, it says `already running` and fails.
+
+**Socket.** A Unix stream socket with mode 0600. One JSON object per line in,
+one per line out, in the same order, any number per connection. Bytes in a path
+that are not UTF-8 are written as Python does: `\udcff` for 0xff.
+
+| request | answer |
+|---|---|
+| `{"ask": "total", "path": "/home/me/x"}` | `path`, `bytes`, `status`, `partial`, `other disks` (a list of mount points below it) |
+| `{"ask": "totals", "path": …}` | `totals`: for each folder from there down `path: [bytes, unreadable, not followed, anything]`, of which the second and third are 0 or not |
+| `{"ask": "status"}` | `catching up`, `present`, `directories`, `files`, `watches`, `not followed` (a number), `overflows`, `re-checks`, `events`, `sweeps` (seconds of the first scan, then of each scan after an overflow), `names looked at`, `directories read` |
+| anything else | `error` |
+
+`status` is one of `exact`, `partial`, `not followed` and `catching up`.
+`catching up` is true from the moment that there is something unread or not yet
+looked at: a question asked right after a change must never get the old total
+and be told that it is exact.
 
 ## Results
 
