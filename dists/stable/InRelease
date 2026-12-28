@@ -1,0 +1,58 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: all amd64 arm64 i386
+Codename: stable
+Components: main
+Date: Mon, 28 Dec 2026 07:09:01 +0000
+Description: Total Size column for GNOME Files
+Label: show-folder-size-nautilus
+Origin: show-folder-size-nautilus
+Suite: stable
+MD5Sum:
+ 4967704abd61086ffb9f548c454f5587              236 Release
+ e0e75164da17456daee1c690f1b4b46d             2143 main/binary-all/Packages
+ 591716babeb43b0f06de8d79239c7644             1150 main/binary-all/Packages.gz
+ e0e75164da17456daee1c690f1b4b46d             2143 main/binary-amd64/Packages
+ 591716babeb43b0f06de8d79239c7644             1150 main/binary-amd64/Packages.gz
+ e0e75164da17456daee1c690f1b4b46d             2143 main/binary-arm64/Packages
+ 591716babeb43b0f06de8d79239c7644             1150 main/binary-arm64/Packages.gz
+ e0e75164da17456daee1c690f1b4b46d             2143 main/binary-i386/Packages
+ 591716babeb43b0f06de8d79239c7644             1150 main/binary-i386/Packages.gz
+SHA1:
+ 2603c4285d24c6331823ec214eeb01a626f9d0a8              236 Release
+ 2132cac90373bf006b9ed850a6fc94739591a02d             2143 main/binary-all/Packages
+ ce51a7451556584b711d04b9724f8d699b9a1aee             1150 main/binary-all/Packages.gz
+ 2132cac90373bf006b9ed850a6fc94739591a02d             2143 main/binary-amd64/Packages
+ ce51a7451556584b711d04b9724f8d699b9a1aee             1150 main/binary-amd64/Packages.gz
+ 2132cac90373bf006b9ed850a6fc94739591a02d             2143 main/binary-arm64/Packages
+ ce51a7451556584b711d04b9724f8d699b9a1aee             1150 main/binary-arm64/Packages.gz
+ 2132cac90373bf006b9ed850a6fc94739591a02d             2143 main/binary-i386/Packages
+ ce51a7451556584b711d04b9724f8d699b9a1aee             1150 main/binary-i386/Packages.gz
+SHA256:
+ daf68cee98282ab2fd2c1e1ca74b1cc98694173ea4060dc6a6a20d5f968e9e92              236 Release
+ e69bfb949a16ee6921238a0077500a425f44a1b7208a0379c7862f77ffcb28e9             2143 main/binary-all/Packages
+ 783ee3ae4e3ec4c51b777811491feb196fe6e5de8f80b988d5e98638932817dc             1150 main/binary-all/Packages.gz
+ e69bfb949a16ee6921238a0077500a425f44a1b7208a0379c7862f77ffcb28e9             2143 main/binary-amd64/Packages
+ 783ee3ae4e3ec4c51b777811491feb196fe6e5de8f80b988d5e98638932817dc             1150 main/binary-amd64/Packages.gz
+ e69bfb949a16ee6921238a0077500a425f44a1b7208a0379c7862f77ffcb28e9             2143 main/binary-arm64/Packages
+ 783ee3ae4e3ec4c51b777811491feb196fe6e5de8f80b988d5e98638932817dc             1150 main/binary-arm64/Packages.gz
+ e69bfb949a16ee6921238a0077500a425f44a1b7208a0379c7862f77ffcb28e9             2143 main/binary-i386/Packages
+ 783ee3ae4e3ec4c51b777811491feb196fe6e5de8f80b988d5e98638932817dc             1150 main/binary-i386/Packages.gz
+SHA512:
+ 85469b05765d66f726a1f4606fe2d58694a8fc4ffbfc335799dd10365d31b1ac099d0c3b754abc092bf4daaade41373eb1275be4f9ae372d25f920c08fca6627              236 Release
+ 203739cfd1cc94a42056d88d3403cc9a06e4c921b1f36c6e39b7e6e8e937908d228087f004aa241dd7226b269351bfac8f78e5ed9341853804c84af90e6af82a             2143 main/binary-all/Packages
+ 504a240f9d90c8ea9fb82f7b42f1b02ea5a91437c84ddfc4bba0857112d6c7a856e053806e7bd0f6de5c5e9fcdd6d976ed888da8d16e54725a4f4ad5669b2220             1150 main/binary-all/Packages.gz
+ 203739cfd1cc94a42056d88d3403cc9a06e4c921b1f36c6e39b7e6e8e937908d228087f004aa241dd7226b269351bfac8f78e5ed9341853804c84af90e6af82a             2143 main/binary-amd64/Packages
+ 504a240f9d90c8ea9fb82f7b42f1b02ea5a91437c84ddfc4bba0857112d6c7a856e053806e7bd0f6de5c5e9fcdd6d976ed888da8d16e54725a4f4ad5669b2220             1150 main/binary-amd64/Packages.gz
+ 203739cfd1cc94a42056d88d3403cc9a06e4c921b1f36c6e39b7e6e8e937908d228087f004aa241dd7226b269351bfac8f78e5ed9341853804c84af90e6af82a             2143 main/binary-arm64/Packages
+ 504a240f9d90c8ea9fb82f7b42f1b02ea5a91437c84ddfc4bba0857112d6c7a856e053806e7bd0f6de5c5e9fcdd6d976ed888da8d16e54725a4f4ad5669b2220             1150 main/binary-arm64/Packages.gz
+ 203739cfd1cc94a42056d88d3403cc9a06e4c921b1f36c6e39b7e6e8e937908d228087f004aa241dd7226b269351bfac8f78e5ed9341853804c84af90e6af82a             2143 main/binary-i386/Packages
+ 504a240f9d90c8ea9fb82f7b42f1b02ea5a91437c84ddfc4bba0857112d6c7a856e053806e7bd0f6de5c5e9fcdd6d976ed888da8d16e54725a4f4ad5669b2220             1150 main/binary-i386/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQTx5Z217vJm6yaE1OezsTCmKKJ2OwUCazILDQAKCRCzsTCmKKJ2
+OxMYAQCMMUX9pac1vp1XT+I+pohnT5jVT/y4DDCJHlDMRKaEMwEAgYdmAMi5s+x9
+eheZ7YXwX14uUj7AAA6IvICISDRD6QQ=
+=E4Kn
+-----END PGP SIGNATURE-----
