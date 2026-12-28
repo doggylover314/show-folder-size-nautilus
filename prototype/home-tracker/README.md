@@ -19,7 +19,7 @@ python3 tracker.py --ask ~/Downloads  # in another terminal
 python3 tracker.py --status
 
 python3 test_tracker.py               # 79 checks, about 15 seconds
-python3 check_any.py                  # 93 more, for any version, 30 seconds
+python3 check_any.py                  # 96 more, for any version, 30 seconds
 python3 measure.py correctness        # and delay, memory, processor, start,
                                       # limit, flood, recovery
 ```
@@ -38,6 +38,7 @@ see it from the outside only:
 
 ```bash
 python3 check_any.py ./my-tracker
+python3 stress.py ./my-tracker        # compares after every burst of changes
 python3 measure.py correctness --tracker ./my-tracker
 ```
 

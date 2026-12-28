@@ -298,6 +298,12 @@ def many_files_in_one():
             grow("many/file7", 10)
             time.sleep(0.01)
         c.right("...one of them growing")
+        grow("many/file9", 12345)
+        c.settle()
+        exchange("many/file9", "a")
+        c.right("...one of them swapped with a folder")
+        exchange("many/file9", "a")
+        c.right("...and back")
         os.rename("many", "b/many")
         grow("b/many/file8", 1)
         c.right("...the folder moved")
@@ -472,6 +478,18 @@ def what_may_not_be_read():
                     time.sleep(pause)
                 write("a/deep/er/file", 7)
                 c.right("closed and opened a few times")
+            pick = random.Random(1)
+            good = 0
+            for turn in range(20):
+                for number in range(40):
+                    os.mkdir("a/%d-%d" % (turn, number))
+                    os.chmod("a", pick.choice((0, 0o400)))
+                    time.sleep(pick.choice((0, 0, 0.0003, 0.001)))
+                    os.chmod("a", 0o755)
+                c.settle()
+                good += set(c.ask("totals", c.top)["totals"]) == set(
+                    scan(c.top))
+            check("...while folders are made in it, 20 times", good, 20)
             with c.stopped():
                 os.rename("a/deep", "b/deep")
                 os.chmod("b/deep", 0o400)
