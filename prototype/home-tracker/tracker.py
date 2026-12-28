@@ -329,6 +329,8 @@ class Tracker:
             node = below.pop()
             if node.dirs:
                 below.extend(node.dirs.values())
+            if node in self.pending:
+                self._lose(self._written(node, self.pending[node]))
             if self.by_wd.get(node.wd) is node:
                 del self.by_wd[node.wd]
                 _libc.inotify_rm_watch(self.inotify, node.wd)
@@ -346,6 +348,11 @@ class Tracker:
     def _empty(self, node, state):
         """Nothing in here counts any more, or it cannot be found out."""
         self.stale.pop(node, None)
+        if self.multi:
+            self.drain()
+            for names in [self.pending.get(node, {})] + [
+                    names for other, names in self.work if other is node]:
+                self._lose(self._written(node, names))
         for child in list((node.dirs or {}).values()):
             self._detach(child)
             self._forget(child)
@@ -659,12 +666,32 @@ class Tracker:
         self._attach(node, parent, name)
         self._queue(node, READ)
 
+    def _written(self, node, names):
+        """Files with several names that were written to, or were moved away
+        to be written to elsewhere, as far as `names` says."""
+        if not self.multi or not node.files:
+            return []
+        files = node.files
+        if not isinstance(files, dict):
+            files = unpack_files(files)
+        return [files[name][1] for name, bits in names.items()
+                if bits & (IN_MODIFY | IN_MOVED_FROM) and name in files
+                and files[name][1] in self.multi]
+
+    def _lose(self, inos):
+        """These can no longer be looked at here.  Look at their other names,
+        where nothing was reported."""
+        for ino in inos:
+            self.linked[ino] = None
+
     def look(self, node, names):
         """Look at some names in `node`.  False if that has to wait."""
         fd = None
         if any(not bits & GONE for bits in names.values()):
+            written = self._written(node, names)
             fd, wait = self._open(node)
             if fd is None:
+                self._lose(written)
                 return not wait
         files, children = self._files(node), node.dirs or {}
         before = len(files)

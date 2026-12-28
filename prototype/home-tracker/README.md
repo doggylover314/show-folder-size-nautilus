@@ -4,8 +4,9 @@ This answers one question: could a small background process that follows file
 operations replace measuring folders again and again? It is not part of the
 app. Nothing installs it, and the extension does not know about it.
 
-**Short answer:** it works, it is fast, and I would not build it into the app.
-The reasons are under [Recommendation](#recommendation).
+**Short answer:** it works and it is fast. The numbers below are those of this
+first version in Python. [`../combined`](../combined/NOTES.md) does the same in C
+with 0.9 MB of memory instead of 17, and is the one to build on.
 
 `tracker.py` reads the home folder once, asks the kernel to report every change
 in it (inotify), and remembers the size of every file. After a change it looks
@@ -19,7 +20,7 @@ python3 tracker.py --ask ~/Downloads  # in another terminal
 python3 tracker.py --status
 
 python3 test_tracker.py               # 79 checks, about 15 seconds
-python3 check_any.py                  # 96 more, for any version, 30 seconds
+python3 check_any.py                  # 102 more, for any version, 30 seconds
 python3 measure.py correctness        # and delay, memory, processor, start,
                                       # limit, flood, recovery
 ```
@@ -39,6 +40,7 @@ see it from the outside only:
 ```bash
 python3 check_any.py ./my-tracker
 python3 stress.py ./my-tracker        # compares after every burst of changes
+python3 compare.py small ./this ./that    # versions side by side
 python3 measure.py correctness --tracker ./my-tracker
 ```
 
@@ -180,6 +182,10 @@ Writing through `mmap` is not reported either, but cannot change a file's size.
 `fallocate`, `sendfile` and `copy_file_range` are reported.
 
 ## Recommendation
+
+*Written before there was a version in C. The memory of the process no longer
+counts against it; the watches, the kernel's memory and the promise in the README
+of the app still do.*
 
 **Not worth building into the app.** The extension only has work while a folder
 is on screen and changing, and then it costs about an eighth of one processor

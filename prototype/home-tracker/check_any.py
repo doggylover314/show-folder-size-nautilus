@@ -570,6 +570,40 @@ def hard_links():
         grow("b/other", 1)
         c.right("...three left")
 
+    def in_other_folders(case):
+        os.mkdir(case.top + "/keep")
+        for number in range(6):
+            folder = "%s/l%d/deep" % (case.top, number)
+            os.makedirs(folder)
+            write("%s/keep/%d" % (case.top, number), 10)
+            os.link("%s/keep/%d" % (case.top, number), folder + "/link")
+
+    with Case(in_other_folders) as c:
+        # Nothing is reported for the name in "keep", and the name that was
+        # used cannot be looked at any more.
+        with c.stopped():
+            grow("l0/deep/link", 100)
+            shutil.rmtree("l0")
+        c.right("written through a name whose folder is then deleted")
+        with c.stopped():
+            grow("l1/deep/link", 200)
+            os.rename("l1", c.out + "/l1")
+        c.right("...or moved out of the followed folder")
+        with c.stopped():
+            grow("l2/deep/link", 300)
+            os.rename("l2/deep/link", "l3/deep/other")
+            grow("l3/deep/other", 400)
+            os.unlink("l3/deep/other")
+        c.right("...or moved, written to again there, and deleted")
+        if os.getuid():
+            with c.stopped():
+                grow("l4/deep/link", 500)
+                os.chmod("l4/deep", 0)
+            c.right("...or closed to us")
+            with c.stopped():
+                grow("l5/deep/link", 600)
+                os.chmod("l5", 0)
+            c.right("...or in one that is closed to us")
 
     def many_links(case):
         os.mkdir(case.top + "/store")
@@ -591,6 +625,10 @@ def hard_links():
         c.right("...some written to under their second name")
         shutil.rmtree("store")
         c.right("...the store deleted")
+        for number in range(0, 2000, 100):
+            os.link("b/%d" % number, "a/again%d" % number)
+            grow("a/again%d" % number, 7)
+        c.right("...and those that are left linked again")
 
 
 def at_random():

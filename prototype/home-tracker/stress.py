@@ -105,8 +105,13 @@ def main():
         process.start()
     for process in all_of_them:
         process.join()
-    print("FAILED" if found.value else "all right")
-    sys.exit(found.value)
+    # One that ended early has compared nothing, which must not look like success.
+    broken = sum(process.exitcode != 0 for process in all_of_them)
+    if broken:
+        print("%d of %d processes ended with an error" % (
+            broken, len(all_of_them)))
+    print("FAILED" if found.value or broken else "all right")
+    sys.exit(bool(found.value or broken))
 
 
 if __name__ == "__main__":
