@@ -132,7 +132,7 @@ check("a folder being measured still carries a key",
 check("it sorts below every real size",
       all(as_strcmp_sees_it(pending) < as_strcmp_sees_it(m.cell_value(n))
           for n in SIZES if n > 0), True)
-check("a file's blank cell sorts below the placeholder",
+check("a link's blank cell sorts below the placeholder",
       b"" < as_strcmp_sees_it(pending), True)
 
 

@@ -16,9 +16,14 @@ is instant -- across restarts, not just within a session.  Directories you
 visit are watched, so edits anywhere beneath them drop the stale total.  While
 a folder is being measured the column shows "Calculating...".
 
-Regular files are left BLANK in this column on purpose: Nautilus' own "Size"
-column already shows them, and printing a second copy next to it just invites
-a mismatch.  This column is only about folders.
+"≥ 1.2 GB" means at least that much: part of the folder could not be read, so
+the real total may be higher.
+
+Regular files show their own size here.  Up to 1.2.0 they were left blank on
+purpose, because Nautilus' own "Size" column already has it.  That changed so
+that files and folders sort together by size, which only works if both have a
+value in the same column.  It is formatted by the same GLib call Nautilus
+uses, so the two columns agree.  Links, devices and the like stay blank.
 
 SAFETY / AUDIT NOTES  (this is the whole story -- grep the file to confirm)
 --------------------------------------------------------------------------
@@ -30,8 +35,9 @@ cache.  v0.6.0 adds two more writes, both one-off, listed below.
     ~/.cache/show-folder-size-nautilus/sizes.json).  It is written atomically --
     a temporary file in the same directory, then os.replace() -- so a crash
     mid-write cannot corrupt it.  It contains directory paths, their
-    modification times and their sizes in bytes.  Nothing else.  It is safe to
-    delete at any time; the extension just rebuilds it.
+    modification times, their sizes in bytes, and a mark on those that could
+    not be read completely.  Nothing else.  It is safe to delete at any time;
+    the extension just rebuilds it.
     Set the cache path to an empty value (see CONFIGURATION) and this file is
     never written.
   * ONCE, on the first load ever, sets one GSettings key to make this column
@@ -396,12 +402,13 @@ WORKER_COUNT = 4          # background threads driving the measurement
 # Anyone finding this file slow to load should turn it DOWN with max_entries=
 # in the config rather than assuming a big number is free. It is affordable,
 # not free.
-CACHE_LIMIT = 1000000     # max remembered path -> (mtime, bytes) entries
+CACHE_LIMIT = 1000000     # max remembered entries, one per folder
 MAX_ENTRIES_KEY = "max_entries"   # config override, see the indexer
 REFRESH_ATTEMPTS = 4      # how many times to nudge Nautilus to re-read a value
 REFRESH_INTERVAL_MS = 750
 WATCHDOG_INTERVAL_S = 5   # how often to look for lost work
 STUCK_SECONDS = 45        # a measurement taking this long was lost, not slow
+STRICT_RETRIES = 2        # if something vanished meanwhile, see directory_size
 REQUEUE_LIMIT = 2         # give up rather than pile duplicates onto the queue
 MONITOR_LIMIT = 256       # max directories watched at once (inotify is finite)
 # Watches BELOW the folders on screen, so a file landing in Downloads/X/sub/
@@ -776,9 +783,10 @@ def format_size(num_bytes):
 #
 # Four digits is two bits each, so 32 of them cover the whole unsigned 64-bit
 # range exactly -- no clamping, no folder large enough to sort wrongly.  The
-# cost is 96 bytes of UTF-8 in front of each folder's value, which is less
-# than the path Nautilus is already holding for the same row.  Files still get
-# an empty string and no key at all.
+# cost is 96 bytes of UTF-8 in front of each value, which is less than the
+# path Nautilus is already holding for the same row.  Files used to get an
+# empty string and no key; now they get their size and the same kind of key,
+# so that files and folders sort together.
 #
 # If this ever does render wrongly somewhere, `numeric_sort=0` in the config
 # turns it off and the column goes back to sorting alphabetically.  That is
@@ -787,6 +795,11 @@ SORT_DIGITS = "\u2060\u2061\u2062\u2063"
 SORT_KEY_DIGITS = 32                     # 2 bits each: the full uint64 range
 SORT_KEY_MAX = (1 << (2 * SORT_KEY_DIGITS)) - 1
 NUMERIC_SORT_KEY = "numeric_sort"
+
+# In front of a total that is too low because part of the folder could not be
+# read.  It goes after the sort key, which is made from the number alone, so
+# it has no say in where the row ends up.
+PARTIAL_MARK = "≥ "
 
 
 def _numeric_sort_enabled():
@@ -825,7 +838,7 @@ def sort_key(num_bytes):
                     value.to_bytes(SORT_KEY_DIGITS // 4, "big")])
 
 
-def cell_value(num_bytes, text=None):
+def cell_value(num_bytes, text=None, partial=False):
     """What to hand Nautilus: the sort key, then what the user reads.
 
     `text` overrides the rendered half, which is how "Calculating..." gets a
@@ -833,9 +846,13 @@ def cell_value(num_bytes, text=None):
     -- looking for the biggest folders, which is the reason to sort this
     column at all -- fills in from the top as answers arrive instead of
     burying the answers under a screenful of placeholders.
+
+    `partial` puts PARTIAL_MARK in front of the size.
     """
     if text is None:
         text = format_size(num_bytes)
+        if partial:
+            text = PARTIAL_MARK + text
     if not NUMERIC_SORT:
         return text
     return sort_key(num_bytes) + text
@@ -850,15 +867,21 @@ def visible_text(value):
     return value.lstrip(SORT_DIGITS)
 
 
-def _measure_with_gio(path, cancellable):
+def _measure_with_gio(path, cancellable, strict=False):
     """Recursive apparent size via GIO -- the call Properties uses.
 
     Returns bytes, or raises GLib.Error (including on cancellation).
     Releases the GIL for the duration, which keeps Nautilus responsive.
+
+    Anything below `path` that cannot be read is left out without a word.
+    With `strict`, the first such thing raises instead.
     """
+    flags = Gio.FileMeasureFlags.APPARENT_SIZE
+    if strict:
+        flags |= Gio.FileMeasureFlags.REPORT_ANY_ERROR
     gfile = Gio.File.new_for_path(path)
     _ok, disk_usage, _dirs, _files = gfile.measure_disk_usage(
-        Gio.FileMeasureFlags.APPARENT_SIZE,
+        flags,
         cancellable,
         None,          # no progress callback: it would fire on this thread
     )
@@ -867,6 +890,10 @@ def _measure_with_gio(path, cancellable):
 
 def _measure_with_walk(path):
     """Fallback: sum regular-file sizes with os.walk + os.stat.
+
+    Returns (bytes, partial).  `partial` is True if something was left out
+    because it could not be read.  Something that vanished meanwhile does not
+    count: it is not part of the folder any more.
 
     Read-only.  Symlinked directories are not descended into
     (followlinks=False), so no directory tree is counted twice and link loops
@@ -887,8 +914,16 @@ def _measure_with_walk(path):
     symlink to a directory is not a directory.  Follow the host.
     """
     total = 0
+    partial = False
 
+    def on_error(error):
+        nonlocal partial
+        if not isinstance(error, FileNotFoundError):
+            partial = True
+
+    # Without onerror, os.walk() keeps a directory it cannot list to itself.
     for dirpath, dirnames, filenames in os.walk(path, topdown=True,
+                                                onerror=on_error,
                                                 followlinks=False):
         # dirnames carries symlinks-to-directories too, since followlinks
         # only stops the descent -- it does not reclassify the entry.
@@ -896,13 +931,14 @@ def _measure_with_walk(path):
             try:
                 info = os.stat(os.path.join(dirpath, name),
                                follow_symlinks=False)
-            except OSError:
+            except OSError as error:
+                on_error(error)
                 continue
 
             if not stat.S_ISDIR(info.st_mode):
                 total += info.st_size
 
-    return total
+    return total, partial
 
 
 def _small_tree(root, limit):
@@ -939,9 +975,35 @@ def _small_tree(root, limit):
 
 
 def directory_size(path, cancellable=None):
-    """Recursive size of `path`, preferring GIO and falling back to os.walk."""
+    """(bytes, partial) for `path`, preferring GIO, falling back to os.walk.
+
+    `partial` is True if part of the folder could not be read, False if all
+    of it was, and None if that could not be found out.
+
+    A strict measurement that succeeds answers both at once, and for a
+    folder that can be read it costs the same as the normal one.  One that
+    fails gives no number, so then the normal one has to run as well.
+
+    "Not found" says nothing about what can be read.  It means that something
+    was deleted during the scan, which is ordinary in a folder that is being
+    used, and usually gone at the next try.  In one that never sits still the
+    answer stays None, and _on_result leaves the mark as it was.
+    """
+    partial = None
+    for _attempt in range(1 + STRICT_RETRIES):
+        try:
+            return _measure_with_gio(path, cancellable, strict=True), False
+        except GLib.Error as error:
+            if cancellable is not None and cancellable.is_cancelled():
+                raise
+            if not error.matches(Gio.io_error_quark(),
+                                 Gio.IOErrorEnum.NOT_FOUND):
+                _log("cannot read all of %s (%s)" % (path, error.message))
+                partial = True
+                break
+
     try:
-        return _measure_with_gio(path, cancellable)
+        return _measure_with_gio(path, cancellable), partial
     except GLib.Error as error:
         if cancellable is not None and cancellable.is_cancelled():
             raise
@@ -953,10 +1015,17 @@ def directory_size(path, cancellable=None):
 # --- persistent cache -------------------------------------------------------
 #
 # On-disk shape:
-#   {"format": 1, "entries": {"<path>": [<mtime_ns>, <bytes>], ...}}
+#   {"format": 2, "entries": {"<path>": [<mtime_ns>, <bytes>], ...}}
 # Byte counts, not formatted text -- see the header.  A negative byte count
 # means "this failed to measure"; it is kept so a permission-denied folder
 # is not retried on every single redraw.
+#
+# A folder that could not be read completely has a third item, which is always
+# true: [<mtime_ns>, <bytes>, true].  In memory the entries are tuples of the
+# same shape, so len(entry) > 2 is the mark.  All others keep two items, so
+# their files look the way they always did and CACHE_FORMAT did not have to
+# change, which would have thrown everyone's cache away.  Versions up to 1.2.0
+# skip a row with three items and measure that folder again.
 
 
 def _read_raw_cache(path):
@@ -978,15 +1047,19 @@ def _read_raw_cache(path):
 def _add_rows(entries, rows):
     """Convert raw JSON rows and put them into `entries`."""
     for key, value in rows.items():
-        # Every row this project writes is a list of two ints, and there can
-        # be a million of them, so those skip the conversions below.  Exact
-        # types, because True is an int as far as isinstance() is concerned.
+        # Nearly every row this project writes is a list of two ints, and
+        # there can be a million of them, so those skip the conversions below.
+        # Exact types, because True is an int as far as isinstance() is
+        # concerned.
         if type(value) is list and len(value) == 2:
             mtime_ns, num_bytes = value
             if type(mtime_ns) is int and type(num_bytes) is int:
                 entries[key] = (mtime_ns, num_bytes)
                 continue
         try:
+            if type(value) is list and len(value) == 3 and value[2] is True:
+                entries[str(key)] = (int(value[0]), int(value[1]), True)
+                continue
             mtime_ns, num_bytes = value
             entries[str(key)] = (int(mtime_ns), int(num_bytes))
         except (TypeError, ValueError):
@@ -1237,9 +1310,10 @@ def save_cache(entries, shards=None):
     if not CACHE_DIR:
         return False
 
-    # Accepts a mapping or an already-flattened sequence of (path, (mtime,
-    # bytes)) pairs.  The extension passes the latter, snapshotted on a worker
-    # thread; the indexer and the setup window pass dicts.
+    # Accepts a mapping or an already-flattened sequence of (path, entry)
+    # pairs, an entry being (mtime, bytes) or (mtime, bytes, True).  The
+    # extension passes the latter, snapshotted on a worker thread; the indexer
+    # and the setup window pass dicts.
     pairs = entries.items() if hasattr(entries, "items") else entries
     wanted = None if shards is None else set(shards)
 
@@ -1250,7 +1324,6 @@ def save_cache(entries, shards=None):
     buckets = {}
     known = {}
     for path, value in pairs:
-        mtime, size = value
         parent = path[:path.rfind("/") + 1]
         index = known.get(parent)
         if index is None:
@@ -1268,7 +1341,7 @@ def save_cache(entries, shards=None):
         # A tuple is written exactly like a list, so the usual case needs no
         # copy.
         buckets.setdefault(index, {})[path] = \
-            value if type(value) is tuple else [mtime, size]
+            value if type(value) is tuple else list(value)
 
     succeeded = True
     written = 0
@@ -1483,9 +1556,17 @@ class ShowFolderSizeColumn(GObject.GObject,
         except OSError:
             return "", None, 0
 
-        # Folders only.  Regular files already have Nautilus' Size column;
-        # duplicating it here just creates a second number to disagree with.
-        if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+        # A file's own size, so that files and folders sort together.  These
+        # used to be blank, to not repeat Nautilus' Size column.  The size is
+        # in the lstat above, so there is nothing to measure, cache or watch.
+        # Nautilus asks again by itself once whatever writes to the file has
+        # closed it, which is also when its own Size column changes.
+        if stat.S_ISREG(info.st_mode):
+            return cell_value(info.st_size), None, 0
+
+        # What is left is folders, and links, devices, sockets and pipes.
+        # Those have no size worth sorting by, and stay blank.
+        if not stat.S_ISDIR(info.st_mode):
             return "", None, 0
 
         mtime_ns = info.st_mtime_ns
@@ -1498,7 +1579,8 @@ class ShowFolderSizeColumn(GObject.GObject,
             self._awaiting_reread.discard(path)
             self._watch(path)
             self._scan_tree(path)
-            text = cell_value(cached[1]) if cached[1] >= 0 else ""
+            text = cell_value(cached[1], partial=len(cached) > 2) \
+                if cached[1] >= 0 else ""
             # Show it now, and if it has not been checked lately, check it.
             # See REVALIDATE_MIN_S for why the mtime alone is not enough.
             if self._due_for_check(path):
@@ -1512,7 +1594,8 @@ class ShowFolderSizeColumn(GObject.GObject,
         # number that is a few seconds old is more use to look at than no
         # number at all.  Only a folder never measured says "Calculating...".
         if cached is not None and cached[1] >= 0:
-            return cell_value(cached[1]), path, mtime_ns
+            return (cell_value(cached[1], partial=len(cached) > 2), path,
+                    mtime_ns)
         return cell_value(0, PENDING_TEXT), path, mtime_ns
 
     def _due_for_check(self, path):
@@ -1747,14 +1830,13 @@ class ShowFolderSizeColumn(GObject.GObject,
                 if _DEBUG:
                     _log("start %s" % (path,))
 
+                num_bytes, partial = -1, False
                 try:
-                    num_bytes = directory_size(path)
+                    num_bytes, partial = directory_size(path)
                 except GLib.Error as error:
                     _log("measure of %s failed: %s" % (path, error.message))
-                    num_bytes = -1
                 except Exception as exc:
                     _log("measure of %s failed: %r" % (path, exc))
-                    num_bytes = -1
 
                 seconds = time.monotonic() - started
                 if _DEBUG:
@@ -1762,7 +1844,7 @@ class ShowFolderSizeColumn(GObject.GObject,
                          % (path, seconds, format_size(num_bytes)
                             if num_bytes >= 0 else "failed"))
                 self._hand_over(self._on_result, path, mtime_ns, num_bytes,
-                                seconds)
+                                seconds, partial)
             except Exception as exc:                  # never let a worker die
                 _log("worker recovered from %r" % (exc,))
                 # Everything above is already guarded, so reaching here means
@@ -1826,7 +1908,8 @@ class ShowFolderSizeColumn(GObject.GObject,
                     pass
         return GLib.SOURCE_CONTINUE
 
-    def _on_result(self, path, mtime_ns, num_bytes, seconds=0.0):
+    def _on_result(self, path, mtime_ns, num_bytes, seconds=0.0,
+                   partial=False):
         """Main thread: cache the answer, and put it in the cell."""
         if path in self._rows:
             self._cost[path] = seconds
@@ -1834,7 +1917,11 @@ class ShowFolderSizeColumn(GObject.GObject,
         self._verified.move_to_end(path)
         while len(self._verified) > VERIFIED_LIMIT:
             self._verified.popitem(last=False)
-        self._cache[path] = (mtime_ns, num_bytes)
+        if partial is None:
+            # The worker could not tell: keep the mark if there was one.
+            partial = len(self._cache.get(path, ())) > 2
+        self._cache[path] = (mtime_ns, num_bytes, True) if partial \
+            else (mtime_ns, num_bytes)
         self._cache.move_to_end(path)
         self._dirty_shards.add(shard_for(path))
         while len(self._cache) > CACHE_LIMIT:
@@ -1847,7 +1934,8 @@ class ShowFolderSizeColumn(GObject.GObject,
         if path in self._rows:
             self._scan_tree(path)
 
-        text = cell_value(num_bytes) if num_bytes >= 0 else ""
+        text = cell_value(num_bytes, partial=partial) \
+            if num_bytes >= 0 else ""
         self._queued_at.pop(path, None)
         self._requeues.pop(path, None)
         # A re-queued job can land twice.  The second arrival finds no
@@ -2162,10 +2250,11 @@ class ShowFolderSizeColumn(GObject.GObject,
     def _invalidate(self, path, remove=False):
         """Mark a cached total out of date, or drop it.  True if it changed.
 
-        Marking keeps the number: it is still the best thing to show until
-        the new one is measured (see _resolve).  Only a folder that is
-        actually gone is dropped -- keeping an entry for a deleted directory
-        would write it back to disk and carry it forever.
+        Marking keeps the number, and with it the mark of one that is too
+        low: it is still the best thing to show until the new one is measured
+        (see _resolve).  Only a folder that is actually gone is dropped --
+        keeping an entry for a deleted directory would write it back to disk
+        and carry it forever.
         """
         cached = self._cache.get(path)
         if cached is None:
@@ -2175,7 +2264,7 @@ class ShowFolderSizeColumn(GObject.GObject,
         elif cached[0] == STALE_MTIME:
             return False
         else:
-            self._cache[path] = (STALE_MTIME, cached[1])
+            self._cache[path] = (STALE_MTIME,) + cached[1:]
         self._dirty_shards.add(shard_for(path))
         return True
 
@@ -2419,7 +2508,7 @@ if __name__ == "__main__":
                   % (format_size(gio_bytes), gio_seconds, gio_bytes))
 
         begin = time.monotonic()
-        walk_bytes = _measure_with_walk(target)
+        walk_bytes, partial = _measure_with_walk(target)
         walk_seconds = time.monotonic() - begin
         print("  os.walk      : %-12s in %6.2fs   (%d bytes)"
               % (format_size(walk_bytes), walk_seconds, walk_bytes))
@@ -2428,8 +2517,10 @@ if __name__ == "__main__":
         # both are certain to agree -- harmless here, but the same idiom in
         # directory_size() would silently prefer the wrong number.
         shown = walk_bytes if gio_bytes is None else gio_bytes
-        cell = cell_value(shown)
-        print("  column shows : %s" % visible_text(cell))
+        cell = cell_value(shown, partial=partial)
+        print("  column shows : %s%s"
+              % (visible_text(cell),
+                 "   (part of it could not be read)" if partial else ""))
         print("  sorts as     : %s"
               % ("%d invisible characters in front of that, so the header"
                  " sorts numerically" % (len(cell) - len(visible_text(cell)))

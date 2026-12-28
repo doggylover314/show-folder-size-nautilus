@@ -176,7 +176,7 @@ class Vanished:
     name = "vanished"
 
     def is_dir(self, follow_symlinks=True):
-        raise PermissionError(13, "no")
+        raise FileNotFoundError(2, "No such file or directory")
 
 
 @contextlib.contextmanager
@@ -219,11 +219,14 @@ def same(label, root, ours="", **options):
 
     Of directories outside `ours` only the sizes are compared.  Any program
     may touch /tmp between the two walks, and that moves its mtime.
+
+    The mark on a folder that could not be read completely is left out: the
+    old one had none.  test_marks_and_files.py is about those.
     """
     (new, new_looks), (old, old_looks) = both(root, **options)
 
     def comparable(found):
-        return {path: value if path.startswith(ours) else value[1]
+        return {path: value[:2] if path.startswith(ours) else value[1]
                 for path, value in found.items()}
 
     check(label, comparable(new), comparable(old))
@@ -276,6 +279,8 @@ with tempfile.TemporaryDirectory() as root:
     full, looks = same("nested, linked, empty and oddly named folders", root)
     check("every real directory has an entry",
           set(full), {where for where, _, _ in os.walk(root)})
+    check("... of two numbers, as ever, when all of it can be read",
+          {len(value) for value in full.values()}, {2})
     check("a hard link counts in each folder, a symlink its own length",
           (full[at("docs", "deep", "deeper")][1], full[at("music")][1]),
           (4321, sum(range(30)) + len("../docs") + 1000))

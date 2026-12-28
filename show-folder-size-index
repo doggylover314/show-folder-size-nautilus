@@ -177,8 +177,19 @@ def list_drives():
     return drives
 
 
+def _is_unread(error):
+    """Whether this error means that something is there but cannot be read.
+
+    An entry that vanished since it was listed is not: it is no longer part of
+    the folder, so the total without it is complete.
+    """
+    return not isinstance(error, FileNotFoundError)
+
+
 def _scan_dir(path, sort_files=True):
-    """(real subdirectories, everything else) for `path`, stat-ing nothing.
+    """(real subdirectories, everything else, partial) for `path`.
+
+    Stats nothing.  `partial` is True if some of it could not be read.
 
     scandir carries the kernel's d_type, so is_dir() answers straight from the
     readdir result on every filesystem that reports it, at no syscall cost.
@@ -205,7 +216,7 @@ def _scan_dir(path, sort_files=True):
     An unreadable directory yields nothing rather than raising.  A drive with
     one root-owned folder on it should still index the other nine.
     """
-    subdirs, others = [], []
+    subdirs, others, partial = [], [], False
     try:
         with os.scandir(path) as entries:
             for entry in entries:
@@ -214,10 +225,11 @@ def _scan_dir(path, sort_files=True):
                         subdirs.append(entry)
                     else:
                         others.append(entry if sort_files else entry.name)
-                except OSError:
-                    continue          # vanished mid-scan; nothing to add
-    except OSError:
-        pass
+                except OSError as error:
+                    # Nothing to add, whether it vanished or not.
+                    partial = partial or _is_unread(error)
+    except OSError as error:
+        partial = partial or _is_unread(error)
 
     # Outside the try above, so that a directory which fails part-way still
     # contributes what was read of it.  Only names leave this function: each
@@ -227,21 +239,27 @@ def _scan_dir(path, sort_files=True):
     if sort_files:
         others.sort(key=os.DirEntry.inode)
         others = [entry.name for entry in others]
-    return [entry.name for entry in subdirs], others
+    return [entry.name for entry in subdirs], others, partial
 
 
 # Stack frame layout for the traversal below.  A list, not a namedtuple,
-# because the last three fields are mutated in place as children report back.
+# because the last four fields are mutated in place as children report back.
 # _PREFIX is the path ready to have a name put after it; there is one lstat
 # per file, and an os.path.join() for each was a measurable part of the run.
-# _CACHED is the entry a refresh may reuse, or None.
+# _CACHED is the entry a refresh may reuse, or None.  _PARTIAL is whether
+# anything in the directory, at any depth, could not be read.
 (_PATH, _PREFIX, _MTIME, _CACHED, _SUBDIRS, _FILES,
- _NEXT, _TOTAL, _REUSABLE) = range(9)
+ _NEXT, _TOTAL, _REUSABLE, _PARTIAL) = range(10)
 
 
 def index_tree(root, cross_mounts=False, on_progress=None, known=None,
                progress_every=2000):
-    """Return {directory: (mtime_ns, bytes)} for every directory under `root`.
+    """Return {directory: cache entry} for every directory under `root`.
+
+    An entry is (mtime_ns, bytes), or (mtime_ns, bytes, True) if something in
+    the directory could not be read: the same as the extension's own, which
+    shows those with a "≥" in front.  Mount points left out by
+    `cross_mounts` do not count as unreadable, since that is what was asked.
 
     One bottom-up pass over an explicit stack: a directory's total is its own
     regular files plus the already-computed totals of its subdirectories.
@@ -279,8 +297,9 @@ def index_tree(root, cross_mounts=False, on_progress=None, known=None,
         # With an entry to reuse, the files here are only looked at if
         # something further down turns out to have changed.  Sorting them in
         # every directory for the sake of those few made a refresh slower.
-        subdirs, files = _scan_dir(path, sort_files=cached is None)
-        return [path, prefix, mtime, cached, subdirs, files, 0, 0, True]
+        subdirs, files, partial = _scan_dir(path, sort_files=cached is None)
+        return [path, prefix, mtime, cached, subdirs, files, 0, 0, True,
+                partial]
 
     # The root is the only path that can already end in a slash ("/" itself,
     # or one passed that way).  Joining an empty name adds a slash only where
@@ -301,12 +320,14 @@ def index_tree(root, cross_mounts=False, on_progress=None, known=None,
 
             try:
                 child_info = lstat(child)
-            except OSError:
+            except OSError as error:
                 # Cannot even look at it.  Its size is unknown rather than
                 # zero, so this directory must not be reused from the cache:
                 # a folder that became readable since the last run has to be
                 # noticed.
                 frame[_REUSABLE] = False
+                if _is_unread(error):
+                    frame[_PARTIAL] = True
                 continue
 
             if not cross_mounts and child_info.st_dev != root_device:
@@ -322,8 +343,12 @@ def index_tree(root, cross_mounts=False, on_progress=None, known=None,
 
         # Every child has reported in, so this directory can be finished.
         stack.pop()
+        partial = frame[_PARTIAL]
         if frame[_CACHED] is not None and frame[_REUSABLE]:
             total = frame[_CACHED][1]
+            # Keep the mark.  It may come from a file, and those are not
+            # looked at here.
+            partial = partial or len(frame[_CACHED]) > 2
             reused = True
         else:
             total = frame[_TOTAL]
@@ -331,7 +356,8 @@ def index_tree(root, cross_mounts=False, on_progress=None, known=None,
             for name in frame[_FILES]:
                 try:
                     info = lstat(prefix + name)
-                except OSError:
+                except OSError as error:
+                    partial = partial or _is_unread(error)
                     continue
                 # Anything that is not a directory contributes its own
                 # st_size: regular files obviously, symlinks their target
@@ -343,10 +369,13 @@ def index_tree(root, cross_mounts=False, on_progress=None, known=None,
                     total += info.st_size
             reused = False
 
-        results[frame[_PATH]] = (frame[_MTIME], total)
+        results[frame[_PATH]] = (frame[_MTIME], total, True) if partial \
+            else (frame[_MTIME], total)
 
         if stack:
             stack[-1][_TOTAL] += total
+            if partial:
+                stack[-1][_PARTIAL] = True
             if not reused:
                 stack[-1][_REUSABLE] = False
 

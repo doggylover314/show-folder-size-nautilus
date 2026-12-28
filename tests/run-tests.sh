@@ -49,6 +49,9 @@ run "cache files: the same bytes as ever, and a sort key to match" \
 run "index: the same sizes whatever order the disk is read in" \
     python3 "${HERE}/test_index.py"
 
+run "marks and files: totals that are too low, and the sizes of files" \
+    python3 "${HERE}/test_marks_and_files.py"
+
 run "ABI selection (no network needed)" \
     python3 "${HERE}/test_abi_selection.py"
 
