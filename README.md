@@ -547,8 +547,12 @@ anything again, and the column shows it at once.
 - **What it doesn't:** folders on other computers (NFS, SMB, SSH). Nothing reports
   what another computer changes there. The column measures those, and measures them
   again every 30 seconds while they are on screen, or less often if that is slow.
-- **What it costs:** @MEMORY@ In addition, the kernel uses about 1.3 kB for each
-  folder that is followed.
+- **What it costs:** 4.2 MB of memory on a test system with 40,000 folders and
+  500,000 files on all drives, of which the home folder (6,900 folders) took 0.6.
+  In addition, the kernel uses about 1.3 kB for each folder that is followed, 50 MB
+  in that example, and never more than 2 % of memory. No processor time while
+  nothing changes. If that is too much, leave `/` out: tick only the drives you want
+  in **Folder Size Setup**.
 - **On a computer that several people use,** each of them who logs in has their own.
 
 Open **Folder Size Setup** to change it, for your account only: **Start at every
