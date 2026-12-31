@@ -31,6 +31,8 @@
 // nothing but its socket.  Requests can only ask.
 
 #define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64    // files over 2 GB, on 32-bit processors as well
+#define _TIME_BITS 64
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
