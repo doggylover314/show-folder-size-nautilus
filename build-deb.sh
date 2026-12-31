@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # Build a .deb for show-folder-size-nautilus.
 #
-# Needs only dpkg-deb (dpkg-dev), which Debian/Ubuntu already have.
-# Produces ./dist/show-folder-size-nautilus_<version>_all.deb
+# Needs dpkg-deb (dpkg-dev), which Debian/Ubuntu already have, and a C compiler
+# for the tracker (gcc and libc6-dev).
+# Produces ./dist/show-folder-size-nautilus_<version>_<arch>.deb
+#
+#   ./build-deb.sh          for this computer's kind of processor
+#   ./build-deb.sh arm64    for another one: amd64, arm64 or i386, with Debian's
+#                           cross compiler (gcc-aarch64-linux-gnu and so on)
+#   ./build-deb.sh all      for any, without the tracker: folders are then
+#                           measured, and only what is on screen is watched
 #
 # Everything that is not dpkg-specific lives in data/ and is shared with
 # build-rpm.sh: the .desktop entries, the icon, the AppStream metainfo and the
@@ -11,9 +18,9 @@
 # is two copies to forget to update.
 #
 # The package installs the extension to /usr/share/nautilus-python/extensions/,
-# two commands to /usr/bin, and desktop integration: a .desktop entry, an icon,
-# AppStream metainfo, a gschema override that makes the column visible by
-# default, and an /etc/xdg/autostart entry that keeps folder sizes indexed.
+# two commands and the tracker to /usr/bin, and desktop integration: a .desktop
+# entry, an icon, AppStream metainfo, a gschema override that makes the column
+# visible by default, and an /etc/xdg/autostart entry that starts the tracker.
 #
 # Its maintainer scripts write /etc/show-folder-size-nautilus.conf, rebuild
 # three system caches (gschema, desktop, icon) and apply the higher limit for
@@ -25,7 +32,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="${HERE}/show_folder_size.py"
 PKG="show-folder-size-nautilus"
-ARCH="all"
+ARCH="${1:-$(dpkg --print-architecture 2>/dev/null || echo all)}"
 MAINTAINER="doggylover314 <doggylover314@users.noreply.github.com>"
 HOMEPAGE="https://github.com/doggylover314/show-folder-size-nautilus"
 
@@ -39,10 +46,26 @@ command -v dpkg-deb >/dev/null 2>&1 || {
 VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "${SRC}")"
 [[ -n "${VERSION}" ]] || { echo "error: could not read __version__ from ${SRC}" >&2; exit 1; }
 
+# Which compiler makes programs for this kind of processor.
+NATIVE="$(dpkg --print-architecture)"
+case "${ARCH}" in
+    all)           COMPILER="" ;;
+    "${NATIVE}")   COMPILER="${CC:-cc}" ;;
+    amd64)         COMPILER="x86_64-linux-gnu-gcc" ;;
+    arm64)         COMPILER="aarch64-linux-gnu-gcc" ;;
+    i386)          COMPILER="i686-linux-gnu-gcc" ;;
+    *) echo "error: do not know how to build for ${ARCH}; try all" >&2; exit 1 ;;
+esac
+if [[ -n "${COMPILER}" ]] && ! command -v ${COMPILER%% *} >/dev/null 2>&1; then
+    echo "error: ${COMPILER} not found, which compiles the tracker for ${ARCH}." >&2
+    echo "       Install it, or leave the tracker out: ./build-deb.sh all" >&2
+    exit 1
+fi
+
 BUILD="${HERE}/build/${PKG}_${VERSION}_${ARCH}"
 OUT="${HERE}/dist"
 
-echo "Building ${PKG} ${VERSION}"
+echo "Building ${PKG} ${VERSION} for ${ARCH}"
 rm -rf "${BUILD}"
 APPID="io.github.doggylover314.ShowFolderSizeSetup"
 # Must match AUTOSTART_DESKTOP_NAME in show_folder_size.py: the setup app
@@ -78,6 +101,13 @@ mkdir -p "${BUILD}/DEBIAN" \
 install -m 0644 "${SRC}" "${BUILD}/usr/share/nautilus-python/extensions/"
 install -m 0755 "${HERE}/show-folder-size-index" "${BUILD}/usr/bin/show-folder-size-index"
 install -m 0755 "${HERE}/show-folder-size-setup" "${BUILD}/usr/bin/show-folder-size-setup"
+if [[ -n "${COMPILER}" ]]; then
+    CC="${COMPILER}" "${HERE}/tracker/build.sh" \
+        "${BUILD}/usr/bin/show-folder-size-tracker"
+    chmod 0755 "${BUILD}/usr/bin/show-folder-size-tracker"
+    install -m 0644 "${HERE}/tracker/README.md" \
+            "${BUILD}/usr/share/doc/${PKG}/tracker.md"
+fi
 install -m 0644 "${HERE}/README.md"  "${BUILD}/usr/share/doc/${PKG}/"
 install -m 0644 "${HERE}/INSTALL.md" "${BUILD}/usr/share/doc/${PKG}/"
 
@@ -97,7 +127,8 @@ install -m 0644 "${HERE}/data/${APPID}.svg" \
 install -m 0644 "${HERE}/data/90_${PKG}.gschema.override" \
         "${BUILD}/usr/share/glib-2.0/schemas/"
 
-# The login indexer, for every account on the machine. /etc/xdg/autostart
+# The login entry, for every account on the machine. It starts the tracker, or
+# the indexer in a package without one. /etc/xdg/autostart
 # rather than /usr/share: the XDG autostart spec looks in $XDG_CONFIG_DIRS,
 # which is /etc/xdg, and a per-user file of the same name in
 # ~/.config/autostart replaces it -- which is how "Folder Size Setup" can
@@ -164,6 +195,10 @@ chmod 0644 "${BUILD}/usr/share/doc/${PKG}/changelog.gz"
 # show-folder-size-setup exits with a message naming the missing packages
 # rather than a typelib traceback.
 #
+# libc6 is a recommendation for the same reason: only the tracker needs that
+# version. On an older system show-folder-size-index sees that and indexes at
+# login instead, as it did before there was a tracker.
+#
 # Conflicts/Replaces/Provides on nautilus-total-size, the name this package
 # used up to 0.4.0. The rename in 0.5.0 also renamed every file it ships
 # (total_size_column.py -> show_folder_size.py, total-size-index ->
@@ -171,6 +206,8 @@ chmod 0644 "${BUILD}/usr/share/doc/${PKG}/changelog.gz"
 # overlapping paths and cheerfully installed both -- nautilus then loaded two
 # extensions and drew TWO "Total Size" columns. Conflicts+Replaces is the
 # standard renamed-package pair and makes apt remove the old one.
+RECOMMENDS="gir1.2-gtk-4.0, gir1.2-adw-1"
+[[ -z "${COMPILER}" ]] || RECOMMENDS="${RECOMMENDS}, libc6 (>= 2.34)"
 cat > "${BUILD}/DEBIAN/control" <<EOF
 Package: ${PKG}
 Version: ${VERSION}
@@ -178,7 +215,7 @@ Section: gnome
 Priority: optional
 Architecture: ${ARCH}
 Depends: python3 (>= 3.8), python3-nautilus | dolphin, python3-gi, debconf (>= 0.5) | debconf-2.0
-Recommends: gir1.2-gtk-4.0, gir1.2-adw-1
+Recommends: ${RECOMMENDS}
 Conflicts: nautilus-total-size
 Replaces: nautilus-total-size
 Provides: nautilus-total-size
@@ -189,25 +226,26 @@ Description: Total Size column for GNOME Files showing recursive folder sizes
  recursive size of a folder's contents, the same number the Properties window
  reports, instead of the built-in item count.
  .
- Sizes are measured in the background with Gio.File.measure_disk_usage and
- cached on disk, so browsing never blocks and a folder measured once stays
- instant across restarts. There is no network access and no subprocess use.
- Writes are limited to the size cache, one marker file recording that the
- column was enabled, and that column setting itself; the extension's header
- comment lists each one and how to prevent it.
+ A small program, show-folder-size-tracker, starts at login, reads the home
+ folder and the local drives once, and then follows every change the system
+ reports. Sizes are therefore there at once and stay right while files change.
+ Folders it does not follow, such as those on other computers, are measured in
+ the background with Gio.File.measure_disk_usage, so browsing never blocks.
+ .
+ There is no network access. Writes are limited to a cache of measured sizes,
+ one marker file recording that the column was enabled, and that column setting
+ itself; the extension's header comment lists each one and how to prevent it.
  .
  The column is enabled automatically the first time the extension loads, so
  after installing you only need to run "nautilus -q". Untick it in List View
  under the view menu, Visible Columns, if you would rather not have it.
  .
- Folder sizes are indexed at each login, in full the first time and then only
- where something changed, after a short delay and at low priority. Each user
- can switch that off or choose which folders it covers.
+ The tracker runs at low priority and uses about 1 to 5 MB of memory. Each
+ user can switch it off or choose which folders it follows.
  .
- "Folder Size Setup" (show-folder-size-setup) is a small window for choosing
- where sizes are cached, what the login indexing covers, and for pre-indexing
- whole drives on the spot. The same indexing is available on the command line
- as show-folder-size-index.
+ "Folder Size Setup" (show-folder-size-setup) is a small window for that, for
+ choosing where sizes are cached, and for indexing whole drives on the spot.
+ The same indexing is available on the command line as show-folder-size-index.
 EOF
 
 # debconf asks where to keep the size cache and postinst records the answer in
@@ -216,9 +254,9 @@ EOF
 # images, CI) and a prompt on stdin would hang them forever. debconf handles
 # preseeding and non-interactive frontends properly.
 #
-# Still no service and no restart: an extension runs inside nautilus, there is
-# nothing to daemonise, and killing a running file manager during a package
-# install would be rude.
+# No restart: killing a running file manager during a package install would be
+# rude. The tracker belongs to a login session, so it is started by the next
+# login and not from here.
 for script in config postinst postrm; do
     install -m 0755 "${HERE}/debian/${script}" "${BUILD}/DEBIAN/${script}"
 done

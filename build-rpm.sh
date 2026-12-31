@@ -2,13 +2,19 @@
 # Build an .rpm for show-folder-size-nautilus.
 #
 # Needs rpmbuild (the `rpm-build` package on Fedora, `rpm` on Debian/Ubuntu).
-# Produces ./dist/show-folder-size-nautilus-<version>-1.<dist>.noarch.rpm
+# Also needs a C compiler, for the tracker.
+# Produces ./dist/show-folder-size-nautilus-<version>-1.<dist>.<arch>.rpm
+#
+#   ./build-rpm.sh           for this computer's kind of processor
+#   ./build-rpm.sh aarch64   for the other one, x86_64 or aarch64, with a cross
+#                            compiler (gcc-aarch64-linux-gnu on Fedora, Debian)
 #
 # This is the Fedora Workstation counterpart of build-deb.sh and installs the
 # same payload: the extension into /usr/share/nautilus-python/extensions/, two
-# commands into /usr/bin, and the desktop integration -- .desktop entry, icon,
-# AppStream metainfo, the gschema override that makes the column visible by
-# default, and the /etc/xdg/autostart entry that keeps folder sizes indexed.
+# commands and the tracker into /usr/bin, and the desktop integration --
+# .desktop entry, icon, AppStream metainfo, the gschema override that makes the
+# column visible by default, and the /etc/xdg/autostart entry that starts the
+# tracker.
 #
 # Everything that is not packaging-format-specific comes out of data/, shared
 # with build-deb.sh, so the two packages cannot drift apart. The spec itself
@@ -16,8 +22,8 @@
 # places the RPM genuinely differs from the .deb.
 #
 # It does NOT have to be run on Fedora. rpmbuild is available on Debian and
-# Ubuntu too, and the result is a noarch package with no compiled anything in
-# it, so a build here is the same package as a build there. What a foreign
+# Ubuntu too, and the tracker needs nothing but a glibc of 2.34 or later
+# wherever it was compiled (tests/test_packages.py checks that). What a foreign
 # build cannot do is run the two validators in %check -- they are skipped with
 # a message rather than failing the build. Read a build on Ubuntu as "the
 # package is assembled correctly", not as "the spec passed Fedora's checks".
@@ -29,11 +35,22 @@ PKG="show-folder-size-nautilus"
 SPEC="${HERE}/fedora/${PKG}.spec"
 APPID="io.github.doggylover314.ShowFolderSizeSetup"
 OUT="${HERE}/dist"
+NATIVE="$(uname -m)"
+ARCH="${1:-${NATIVE}}"
+case "${ARCH}" in
+    "${NATIVE}")      COMPILER="${CC:-cc}" ;;
+    x86_64|aarch64)   COMPILER="${ARCH}-linux-gnu-gcc" ;;
+    *) echo "error: do not know how to build for ${ARCH}" >&2; exit 1 ;;
+esac
 
 command -v rpmbuild >/dev/null 2>&1 || {
     echo "error: rpmbuild not found." >&2
     echo "       Fedora:        sudo dnf install rpm-build" >&2
     echo "       Debian/Ubuntu: sudo apt install rpm" >&2
+    exit 1
+}
+command -v ${COMPILER%% *} >/dev/null 2>&1 || {
+    echo "error: ${COMPILER} not found, which compiles the tracker for ${ARCH}." >&2
     exit 1
 }
 [[ -f "${SRC}" ]]  || { echo "error: ${SRC} not found" >&2; exit 1; }
@@ -69,7 +86,7 @@ fi
 TOP="${HERE}/build/rpm"
 DIR="${PKG}-${VERSION}"
 
-echo "Building ${PKG} ${VERSION}"
+echo "Building ${PKG} ${VERSION} for ${ARCH}"
 rm -rf "${TOP}"
 mkdir -p "${TOP}"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS} "${TOP}/${DIR}"
 
@@ -81,6 +98,9 @@ for item in show_folder_size.py show-folder-size-index show-folder-size-setup \
             README.md INSTALL.md CHANGELOG.md LICENSE data; do
     cp -r "${HERE}/${item}" "${TOP}/${DIR}/"
 done
+mkdir "${TOP}/${DIR}/tracker"
+cp "${HERE}/tracker/"{tracker.c,drives.c,build.sh,README.md} \
+   "${TOP}/${DIR}/tracker/"
 
 # REPO_KEY: an ASCII-armoured public key. Given one, the package installs a
 # repository definition and that key, so it keeps itself updated after being
@@ -116,6 +136,8 @@ if ! rpm -q rpm >/dev/null 2>&1; then
 fi
 
 rpmbuild -bb "${SPEC}" \
+    --target "${ARCH}" \
+    --define "_tracker_cc ${COMPILER}" \
     --define "_topdir ${TOP}" \
     --define "_version ${VERSION}" \
     --define "_build_id_links none" \
@@ -134,7 +156,7 @@ done < <(find "${TOP}/RPMS" -name '*.rpm' -print0)
 
 rm -rf "${HERE}/build"
 
-RPM="$(find "${OUT}" -name "${PKG}-${VERSION}-*.noarch.rpm" | head -n 1)"
+RPM="$(find "${OUT}" -name "${PKG}-${VERSION}-*.${ARCH}.rpm" | head -n 1)"
 echo
 rpm -qip "${RPM}" | sed 's/^/  /'
 echo "  Contents:"

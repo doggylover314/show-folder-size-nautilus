@@ -409,26 +409,43 @@ def ejecting(c):
             os.mkdir("%s/%d/%d" % (where, one, two))
             write("%s/%d/%d/f" % (where, one, two), 1)
     big.unmount()
-    for ask_first in (False, True):
+    shown = c.tracker.connect()         # as the column does, with it on screen
+    for asked, told in ((False, False), (True, False), (True, True)):
         refused, turns = 0, 30
+        shown[0].sendall(json.dumps({"ask": "watch" if asked else "forget",
+                                     "path": where}).encode() + b"\n")
         for _ in range(turns):
             c.tracker.ready(c.home, "/")
             big.mount(where)
             time.sleep(random.uniform(0.02, 0.12))
-            if ask_first:
+            if told:
                 c.ask("release", where)
             if big.unmount():
                 refused += 1
                 while big.unmount():
                     time.sleep(0.05)
-        print("    refused %d of %d times%s" % (
-            refused, turns, ", having told the tracker" if ask_first else ""))
-        if ask_first:
+        print("    refused %d of %d times%s%s" % (
+            refused, turns, ", with somebody looking at it" if asked else "",
+            ", having told the tracker" if told else ""))
+        if not asked:
+            check("a drive that nobody looks at is never held", refused, 0)
+        if told:
             check("it lets go of a drive when told to", refused, 0)
+    for end in shown[::-1]:
+        end.close()
     big.mount(where)
+    time.sleep(0.3)
+    one = c.tracker.drive(where)
+    check("one that nobody asked about waits, and has not been read",
+          (one["waiting"], one["process"], one["scanning"]), (True, 0, False))
+    c.ask("total", c.mnt)
+    c.tracker.ready(c.home, "/", where)
+    check("...until somebody asks about a folder that it is in",
+          (c.wrong(c.mnt), c.tracker.drive(where)["waiting"]), ({}, False))
     c.ask("release", where)
     time.sleep(0.5)
-    check("...and leaves it alone then", c.tracker.drive(where)["scanning"])
+    check("...and it waits again after it was let go",
+          c.tracker.drive(where)["waiting"])
     check("...", c.ask("total", c.mnt)["other disks"], [where])
     big.unmount()
     check("...", c.wrong(c.mnt), {})

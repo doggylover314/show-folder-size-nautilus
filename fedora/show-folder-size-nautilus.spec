@@ -57,8 +57,17 @@ License:        MIT
 URL:            https://github.com/doggylover314/show-folder-size-nautilus
 Source0:        %{name}-%{version}.tar.gz
 
-BuildArch:      noarch
+# One package for each kind of processor, because of the tracker.  To build for
+# another one, build-rpm.sh passes --target and names a cross compiler in
+# _tracker_cc.
+ExclusiveArch:  x86_64 aarch64
+%{!?_tracker_cc:%global _tracker_cc gcc}
+# The tracker is stripped when it is linked: a cross compiler's output is
+# nothing this machine's strip and debuginfo tools can read.
+%global debug_package  %{nil}
+%global __strip        /bin/true
 
+BuildRequires:  gcc
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 
@@ -87,29 +96,32 @@ showing the recursive size of a folder's contents -- the same number the
 Properties window reports -- instead of the built-in item count. Clicking the
 column header sorts by size.
 
-Sizes are measured in the background with Gio.File.measure_disk_usage and
-cached on disk, so browsing never blocks and a folder measured once stays
-instant across restarts. There is no network access and no subprocess use.
-Writes are limited to the size cache, one marker file recording that the
-column was enabled, and that column setting itself.
+A small program, show-folder-size-tracker, starts at login, reads the home
+folder and the local drives once, and then follows every change the system
+reports. Sizes are therefore there at once and stay right while files change.
+Folders it does not follow, such as those on other computers, are measured in
+the background with Gio.File.measure_disk_usage, so browsing never blocks.
+
+There is no network access. Writes are limited to a cache of measured sizes,
+one marker file recording that the column was enabled, and that column setting
+itself.
 
 The column is enabled automatically the first time the extension loads, so
 after installing you only need to run "nautilus -q".
 
-Folder sizes are indexed at each login, in full the first time and then only
-where something changed, after a short delay and at low priority. Each user
-can switch that off or choose which folders it covers.
+The tracker runs at low priority and uses about 1 to 5 MB of memory. Each user
+can switch it off or choose which folders it follows.
 
-"Folder Size Setup" (show-folder-size-setup) is a small window for choosing
-where sizes are cached, what the login indexing covers, and for pre-indexing
-whole drives on the spot. The same indexing is available on the command line
-as show-folder-size-index.
+"Folder Size Setup" (show-folder-size-setup) is a small window for that, for
+choosing where sizes are cached, and for indexing whole drives on the spot. The
+same indexing is available on the command line as show-folder-size-index.
 
 %prep
 %autosetup
 
 %build
-# Nothing to compile: one Python module and two Python scripts.
+CC="%{_tracker_cc}" tracker/build.sh show-folder-size-tracker
+cp -p tracker/README.md tracker.md
 
 %install
 install -Dpm 0644 show_folder_size.py \
@@ -118,6 +130,8 @@ install -Dpm 0755 show-folder-size-index \
     %{buildroot}%{_bindir}/show-folder-size-index
 install -Dpm 0755 show-folder-size-setup \
     %{buildroot}%{_bindir}/show-folder-size-setup
+install -Dpm 0755 show-folder-size-tracker \
+    %{buildroot}%{_bindir}/show-folder-size-tracker
 
 install -Dpm 0644 data/%{appid}.desktop \
     %{buildroot}%{_datadir}/applications/%{appid}.desktop
@@ -131,7 +145,8 @@ install -Dpm 0644 data/%{appid}.svg \
 install -Dpm 0644 data/90_%{name}.gschema.override \
     %{buildroot}%{_datadir}/glib-2.0/schemas/90_%{name}.gschema.override
 
-# The login indexer, for every account on the machine.  /etc/xdg/autostart
+# The login entry, for every account on the machine: it starts the tracker.
+# /etc/xdg/autostart
 # because the XDG autostart spec looks in $XDG_CONFIG_DIRS, and a per-user
 # file of the same name in ~/.config/autostart replaces it -- which is how
 # "Folder Size Setup" switches it off for one account without root.
@@ -156,8 +171,11 @@ cat > %{buildroot}%{_sysconfdir}/%{name}.conf <<'EOF'
 #                  expanded per user, so the default gives every account its
 #                  own cache. An EMPTY value disables on-disk caching
 #                  entirely and nothing is written.
-# autostart_dirs : what the login indexing run walks, colon-separated like
-#                  PATH. Absent means each user's home directory.
+# autostart_dirs : the folders the tracker follows from login on, with the
+#                  drives in them, colon-separated like PATH. Absent means
+#                  each user's home directory and every local drive.
+# tracker        : 0 switches the tracker off. Folders are then measured, and
+#                  the home directory is indexed at login instead.
 # numeric_sort   : 0 makes the Total Size column sort alphabetically again,
 #                  without the invisible sort key. On by default.
 cache_dir=~/.cache/show-folder-size-nautilus
@@ -248,12 +266,13 @@ fi
 
 %files
 %license LICENSE
-%doc README.md INSTALL.md CHANGELOG.md
+%doc README.md INSTALL.md CHANGELOG.md tracker.md
 %config(noreplace) %{_sysconfdir}/%{name}.conf
 %dir %{_sysconfdir}/xdg/autostart
 %{_sysconfdir}/xdg/autostart/%{autostart_id}.desktop
 %{_bindir}/show-folder-size-index
 %{_bindir}/show-folder-size-setup
+%{_bindir}/show-folder-size-tracker
 %{extdir}/show_folder_size.py
 %{_datadir}/applications/%{appid}.desktop
 %{_datadir}/metainfo/%{appid}.metainfo.xml

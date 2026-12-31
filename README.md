@@ -5,9 +5,11 @@ size of a folder's contents — like `du -sh` — instead of Nautilus' built-in
 "12 items" count. Files show their own size there too, so files and folders
 sort together.
 
-Sizes are computed on background threads and cached on disk, so browsing never
-blocks and a folder measured once stays instant across restarts. While a
-folder is being measured the column reads `Calculating...`.
+A small program, [the tracker](#at-login-the-tracker), reads your home folder and
+local drives once after you log in and then follows every change, so sizes are
+there at once and stay right while you watch. What it doesn't follow, such as
+folders on other computers, is measured on background threads; the column reads
+`Calculating...` until that is done.
 
 > **Status: v1.2.0.** On Fedora KDE the same `.rpm` speeds up Dolphin's own
 > folder sizes instead; see [KDE (Dolphin)](#kde-dolphin).
@@ -15,9 +17,7 @@ folder is being measured the column reads `Calculating...`.
 > run `nautilus -q`, and the column is there — it enables itself on first
 > load. Measurement uses the same GIO call as Nautilus' Properties window, and
 > sizes are formatted exactly like the built-in Size column. **Clicking the
-> header sorts by size** — see [Sorting by size](#sorting-by-size). Folder
-> sizes are re-indexed at each login so they stay ready; see
-> [Indexing at login](#indexing-at-login).
+> header sorts by size** — see [Sorting by size](#sorting-by-size).
 > See [Known issues](#known-issues) before installing.
 
 ---
@@ -50,6 +50,9 @@ nautilus -q   # closes open windows; next launch loads the extension
 
 Or in a terminal, `sudo dnf install ./show-folder-size-nautilus-*.rpm` or
 `sudo apt install ./show-folder-size-nautilus_*.deb`.
+
+There is one package for each kind of processor. Most computers need `x86_64.rpm`
+or `amd64.deb`; one with an ARM processor needs `aarch64.rpm` or `arm64.deb`.
 
 Switch to **List View** and the column is already there. It enables itself the
 first time the extension loads, once — untick it in **Visible Columns** and it
@@ -86,18 +89,19 @@ once by hand and it takes over from there.
 ### Fedora Workstation
 
 The `.rpm` installs the same files the `.deb` does — the extension, both
-commands, the menu entry and icon, the AppStream metainfo, the gschema
-override that turns the column on, the `/etc/xdg/autostart` entry for
-login indexing, and the [higher limit for folder watches](#folder-watches).
+commands, the tracker, the menu entry and icon, the AppStream metainfo, the
+gschema override that turns the column on, the `/etc/xdg/autostart` entry that
+starts the tracker, and the
+[higher limit for folder watches](#folder-watches).
 Everything that is not packaging-format-specific lives in
 `data/` and is shared by both builds, so they cannot drift apart.
 
 Build one from a clone:
 
 ```bash
-sudo dnf install rpm-build          # once
+sudo dnf install rpm-build gcc      # once
 ./build-rpm.sh
-sudo dnf install dist/show-folder-size-nautilus-*.noarch.rpm
+sudo dnf install dist/show-folder-size-nautilus-*.x86_64.rpm
 nautilus -q
 ```
 
@@ -139,6 +143,8 @@ nautilus -q
 ```
 
 `install.sh` installs `nautilus-python` if it is missing, then copies one file.
+With a C compiler there (`gcc`), it also compiles the tracker into `~/.local/bin`
+and starts it, now and at each login.
 It never installs Nautilus itself: without Nautilus (on KDE, say) it stops
 and says so.
 It either finishes the job or stops with an error; it will not leave the
@@ -153,7 +159,8 @@ Ubuntu allows 65,536. The packages and `install.sh` raise that to 1,048,576 with
 one file, `31-show-folder-size-nautilus.conf`, in `/usr/lib/sysctl.d` or
 `/etc/sysctl.d`. A higher limit costs nothing by itself: about 1.3 kB of memory
 goes to each folder that is really watched. It never lowers a limit that is
-already higher.
+already higher. The tracker takes one watch for each folder, at most half of what
+the limit allows and at most 2 % of memory, so other programs keep theirs.
 
 To choose another number, which then wins over this one:
 
@@ -254,8 +261,9 @@ submitted to KDE; see [`dolphin/UPSTREAM.md`](dolphin/UPSTREAM.md).
 For maintainers; users never see any of this.
 
 Bump `__version__`, push to `main`. The
-[release workflow](.github/workflows/release.yml) runs the tests, builds both
-packages with the repository and public key inside them, signs the `.rpm`,
+[release workflow](.github/workflows/release.yml) runs the tests, builds the
+packages for each kind of processor with the repository and public key inside
+them, signs the `.rpm`s,
 tags, creates the GitHub release, and publishes the signed apt and dnf
 repositories to the `gh-pages` branch that GitHub Pages serves. The build
 scripts refuse to run if the metainfo or the RPM spec disagrees with
@@ -293,7 +301,7 @@ in your session:
   size or alphabetically
 - pre-indexing whole drives, with progress and a Stop button that keeps what
   it already measured
-- whether folder sizes are re-indexed at login, and which folders that covers
+- whether the tracker starts at login, and which folders it follows
 
 It exists because a `.deb` installed by double-clicking **cannot ask you
 anything**: GNOME Software drives dpkg through PackageKit with a
@@ -310,9 +318,13 @@ put the cache, and records the answer as the system-wide default in
 
 - `Nautilus.ColumnProvider` registers the column; `Nautilus.InfoProvider`
   fills in a value per file.
-- Directory totals come from `Gio.File.measure_disk_usage()` — the same GIO
-  call Nautilus' own Properties window uses — with `os.walk()` +
-  `os.stat(follow_symlinks=False)` as a fallback.
+- Directory totals come from [the tracker](#at-login-the-tracker), which already
+  knows them. The extension asks it over a Unix socket, never waits for it, and is
+  told when a total on screen changes.
+- Without it, or for folders it doesn't follow, they come from
+  `Gio.File.measure_disk_usage()` — the same GIO call Nautilus' own Properties
+  window uses — with `os.walk()` + `os.stat(follow_symlinks=False)` as a fallback.
+  The points below are about that.
 - Measurements run on a small fixed thread pool (4 workers), never on the GTK
   main thread. Results cross back in batches via `GLib.idle_add()` at
   `PRIORITY_DEFAULT`.
@@ -454,13 +466,19 @@ both and the extension touches nothing.
 Beyond that:
 
 - **no** deletes, renames, chmod, or mkdir outside the cache directory
-- **no** network use of any kind — no sockets, no HTTP, no DNS
-- **no** subprocesses — no `subprocess`, `os.system`, `popen`, `exec*`, `fork`
-- **no** daemon or background service. The login indexing is one process that
-  runs, indexes and exits.
+- **no** network use of any kind — no HTTP, no DNS, and the one socket is a Unix
+  socket to the tracker, which only your own account can open
+- **no** subprocesses in the extension — no `subprocess`, `os.system`, `popen`,
+  `exec*`, `fork`. The login entry runs `show-folder-size-index --autostart`, which
+  replaces itself with the tracker.
+- **one** program that runs in the background, the tracker, since the version after
+  1.2.0. Before that there was none, and this list said so. It only ever reads
+  folder and file details, writes nothing, and
+  [can be switched off](#at-login-the-tracker)
 - imports limited to the standard library (`os`, `stat`, `sys`, `json`,
-  `queue`, `tempfile`, `threading`, `time`, `collections`; `fcntl` and
-  `argparse` in the indexer) plus PyGObject
+  `queue`, `socket`, `tempfile`, `threading`, `time`, `collections`; `fcntl` and
+  `argparse` in the indexer) plus PyGObject. The tracker is written in C and
+  needs nothing but the C library
 
 Every one of these is restated in the header comment of
 [`show_folder_size.py`](show_folder_size.py), so you can check the claim
@@ -515,46 +533,51 @@ indexer runs at a time, enforced with a lock file.
 If you installed from the `.deb` it's on your `PATH`; from a clone, run
 `./show-folder-size-index`.
 
-## Indexing at login
+## At login: the tracker
 
-The `.deb` installs `/etc/xdg/autostart/…ShowFolderSizeIndex.desktop`, so
-every account on the machine indexes its folders shortly after logging in:
-**in full the first time, and afterwards only where something changed.** It
-waits 30 seconds first and runs at `nice 10`, so it isn't competing with the
-rest of your session starting up, and it exits when it's done. There is no
-daemon.
+`show-folder-size-tracker` starts 30 seconds after you log in, at low priority. It
+reads your home folder first, then every local drive, and after that the kernel
+tells it about each change. So it knows every folder's size without reading
+anything again, and the column shows it at once.
 
-By default it indexes **your home directory only**, not every drive. That is
-deliberate: the entry is system-wide, and a default of "every local disk"
-would have every account on a shared machine walking every disk at its first
-login.
+- **What it follows:** your home folder and all local drives, `/` last, and folders
+  encrypted with gocryptfs or CryFS. A drive you plug in later is read when you
+  first look at it. A drive that hangs doesn't hold up the others: each has its own
+  small process.
+- **What it doesn't:** folders on other computers (NFS, SMB, SSH). Nothing reports
+  what another computer changes there. The column measures those, and measures them
+  again every 30 seconds while they are on screen, or less often if that is slow.
+- **What it costs:** @MEMORY@ In addition, the kernel uses about 1.3 kB for each
+  folder that is followed.
+- **On a computer that several people use,** each of them who logs in has their own.
 
-Open **Folder Size Setup** to change either half of that:
-
-- the **Index at every login** switch turns it off, or back on, for your
-  account only
-- **Use the drives ticked above** records the drives you've ticked as what the
-  login run should cover
-
-Switching it off writes `~/.config/autostart/…ShowFolderSizeIndex.desktop`
-with `Hidden=true`. Per the XDG autostart spec a user file replaces the
-system one of the same name, and `Hidden=true` means "don't start this" — it
-is the only way a normal user can override a file in `/etc` they cannot write.
-Switching it back on deletes that override rather than writing an enabled
-copy, so a later package update to the entry still reaches you.
-
-To do the same by hand:
-
-```bash
-show-folder-size-index --autostart      # exactly what the login entry runs
-```
-
-and in `~/.config/show-folder-size-nautilus.conf`:
+Open **Folder Size Setup** to change it, for your account only: **Start at every
+login** turns it off or on, and **Use the drives ticked above** makes it follow
+just those. Or in `~/.config/show-folder-size-nautilus.conf`:
 
 ```ini
-# colon-separated, like PATH; absent means your home directory
+# colon-separated, like PATH; absent means the home folder and every local drive
 autostart_dirs=/home/you:/mnt/data
+# no tracker at all: measure folders, and index the home folder at login instead
+tracker=0
 ```
+
+What it knows right now, and about one folder:
+
+```bash
+show-folder-size-tracker --status
+show-folder-size-tracker --ask ~/Downloads
+```
+
+Without the tracker, the login entry indexes the home folder as it did up to
+1.2.0: in full the first time, then only what changed, and then it exits.
+
+Switching it off writes `~/.config/autostart/…ShowFolderSizeIndex.desktop` with
+`Hidden=true`. A user file replaces the system one of the same name, which is the
+only way a normal user can override a file in `/etc`. Switching it back on deletes
+that file, so a later package update to the entry still reaches you.
+
+More about it, and how to talk to it: [`tracker/README.md`](tracker/README.md).
 
 ## Upgrading, and keeping the cache you already built
 
@@ -616,8 +639,8 @@ Setting any of them to an **empty value disables on-disk caching entirely**:
 cache_dir=
 ```
 
-The same two files also hold `autostart_dirs=`, which is what the login run
-indexes — see [Indexing at login](#indexing-at-login) — and `numeric_sort=`,
+The same two files also hold `autostart_dirs=` and `tracker=` — see
+[At login: the tracker](#at-login-the-tracker) — and `numeric_sort=`,
 where `0` turns off the sort key and puts the column back to sorting
 alphabetically. Both files are plain
 `key=value`; `#` starts a comment, the user file wins over `/etc`, and a key
@@ -630,7 +653,11 @@ Sizes update while you watch. Drop a file into `Downloads/Project/assets/`
 with Downloads open and the Project row changes almost at once — no
 navigating away and back.
 
-Every folder shown as a row is watched with `GFileMonitor`, and so is every
+**With [the tracker](#at-login-the-tracker)** that works at any depth, in folders
+of any size: it says so when a total changes, several times a second if need be.
+
+**Without it, and for folders it doesn't follow,** this is what happens. Every
+folder shown as a row is watched with `GFileMonitor`, and so is every
 directory inside it, **if its whole tree has at most 32 directories**
 (`DEEP_SCAN_LIMIT`). Small trees are where people are actively putting files;
 a big tree is where one watch per directory would spend the inotify budget
@@ -715,8 +742,8 @@ under the GIL, this is as close as it gets.
   [Sorting by size](#sorting-by-size). Everything the extension can check
   about that is checked, but if a font or toolkit somewhere does render them,
   the switch in **Folder Size Setup** turns it off.
-- **Changes deep inside a big folder are only caught at its top level.**
-  Folders with at most 32 directories are watched all the way down; bigger
+- **Without the tracker, changes deep inside a big folder are only caught at its
+  top level.** Folders with at most 32 directories are watched all the way down; bigger
   ones are not, to save the inotify budget. See
   [Filesystem monitoring](#filesystem-monitoring). They are picked up when
   the folder is next shown, or on `Ctrl+R`.
@@ -731,6 +758,12 @@ under the GIL, this is as close as it gets.
   volume includes that volume's contents. This is the column, not the indexer:
   `show-folder-size-index` stops at mount boundaries unless told otherwise, so
   the two can disagree about a folder with a mount inside it.
+- **A drive can't be unmounted in a terminal while the tracker reads it for the
+  first time**: `umount` says "target is busy". A drive you plug in after logging in
+  is only read once you look at it in Files, so a backup script that mounts and
+  unmounts one isn't affected, and ejecting it in Files makes the tracker let go
+  first. Otherwise try again when it has been read, or run `pkill show-folder-siz`
+  to stop the tracker until your next login.
 - **Hard-linked files count once per link**, so totals can exceed `du` — see
   [Correctness details](#correctness-details) for why that is deliberate.
 - **A file that is being written shows its new size when the program closes
@@ -825,6 +858,7 @@ Delete it when you're done.
 - [x] Column enabled automatically on first run
 - [x] Setup window for cache location and drive indexing
 - [x] Indexing at login, full once and incremental after, off-switch per user
+- [x] Following changes on all local drives instead of measuring again
 - [x] Clicking the header sorts by size, not by text
 - [x] An `.rpm` for Fedora Workstation, built from the same files as the `.deb`
 - [ ] Verified GNOME 47+ support

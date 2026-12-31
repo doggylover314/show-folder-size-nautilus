@@ -11,6 +11,14 @@ Several of the speedups come from ideas in
 which measured this extension and published how.
 
 ### Added
+- **A tracker that follows every change.** A small program reads the home folder
+  and the local drives once after login and then knows every folder's size. Sizes
+  show at once and stay right at any depth, without measuring again. Drives are
+  picked up when they are plugged in. Without it, or for what it can't follow,
+  folders are measured as before. Switch it off in **Folder Size Setup** or with
+  `tracker=0`.
+- **Folders on other computers are measured again every 30 seconds** while they are
+  on screen, since nothing reports what changes there.
 - **Files show their size too**, so files and folders sort together. Links,
   devices and pipes stay blank.
 - **More folders can be watched for changes**: the packages and `install.sh`
@@ -21,6 +29,11 @@ which measured this extension and published how.
   `≥ 0 bytes` instead of `0 bytes`.
 
 ### Changed
+- **There is now a program running in the background**, the tracker. Up to 1.2.0
+  the README promised that there is none.
+- **At login, all local drives are read**, not only the home folder. Choose others
+  in **Folder Size Setup**.
+- **One package for each kind of processor**, instead of one for all.
 - **Nothing is measured or watched while every window is in grid view.** Sizes
   fill in when you switch to list view. Nautilus 42 and older work as before.
 - **Faster with many folders.** Each size is written once instead of being

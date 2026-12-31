@@ -1,8 +1,9 @@
 # Release: runs when show_folder_size.py (where __version__ lives) changes on
 # main, or by hand from the Actions tab.
 #
-# For a version with no release yet, it builds the .deb and .rpm, signs the
-# .rpm, tags the commit and creates the GitHub release. Both packages carry
+# For a version with no release yet, it builds a .deb and an .rpm for each kind
+# of processor, signs the .rpms, tags the commit and creates the GitHub release.
+# All packages carry
 # the repository definition and public key, so anyone who installs the
 # downloaded file once gets later versions from `dnf upgrade`, `apt upgrade`
 # and GNOME Software. It then publishes those signed repositories by pushing
@@ -72,6 +73,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq rpm createrepo-c apt-utils dpkg-dev gnupg \
+            gcc libc6-dev gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            gcc-i686-linux-gnu libc6-dev-i386-cross \
             desktop-file-utils python3-gi gir1.2-pango-1.0 python3-gi-cairo \
             fonts-dejavu-core gir1.2-nautilus-4.0 gir1.2-gtk-3.0
 
@@ -101,8 +104,8 @@ jobs:
             mkdir -p dist
             gh release download "$TAG" --dir dist --pattern '*.rpm' --pattern '*.deb'
           else
-            ./build-deb.sh
-            ./build-rpm.sh
+            for arch in amd64 arm64 i386; do ./build-deb.sh "$arch"; done
+            for arch in x86_64 aarch64; do ./build-rpm.sh "$arch"; done
             # Signed here, before it is attached, so the download and the
             # copy in the dnf repository are one and the same file.
             rpmsign --define "_gpg_name $FPR" --addsign dist/*.rpm
@@ -112,8 +115,9 @@ jobs:
                 on && /^## \[/ { exit }
                 on { print }' CHANGELOG.md
               echo "### Install"
-              echo "- Fedora: download the \`.rpm\` below and open it, or \`sudo dnf install ./\` it."
-              echo "- Debian/Ubuntu: download the \`.deb\` below and open it, or \`sudo apt install ./\` it."
+              echo "- Fedora: download the \`x86_64.rpm\` below and open it, or \`sudo dnf install ./\` it."
+              echo "- Debian/Ubuntu: download the \`amd64.deb\` below and open it, or \`sudo apt install ./\` it."
+              echo "- On a computer with an ARM processor, take \`aarch64.rpm\` or \`arm64.deb\` instead."
               echo ""
               echo "Either way, later versions then arrive with your normal system updates."
             } > notes.md

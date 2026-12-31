@@ -17,7 +17,8 @@ index.  Or:
     show-folder-size-index ~/Videos /mnt/data  # index specific paths
     show-folder-size-index --all --dry-run     # measure, report, write nothing
     show-folder-size-index --all --refresh     # only re-measure changed folders
-    show-folder-size-index --autostart         # what the login entry runs
+    show-folder-size-index --autostart         # what the login entry runs: starts
+                                               # the tracker, if it is installed
 
 SAFETY / AUDIT NOTES
 --------------------
@@ -27,7 +28,9 @@ SAFETY / AUDIT NOTES
     function, plus a zero-length lock file beside them (see --autostart).
     Nothing else on disk is created, changed or removed, and --dry-run writes
     nothing at all.
-  * No network, no subprocesses, nothing removed or modified on disk.
+  * No network, no subprocesses, nothing removed or modified on disk.  With
+    --autostart it replaces itself with show-folder-size-tracker, if that is
+    installed; see find_tracker().
   * Symlinks are never followed, so there are no loops and no tree is counted
     twice.  Each link does contribute its own size (the length of the path it
     points at), and hard-linked files are counted once per link.  Both match
@@ -472,10 +475,21 @@ def take_index_lock():
     return True, fd
 
 
+TRACKER_GLIBC = (2, 34)
+
+
 def find_tracker():
     """The tracker program, or None if it is not here or not wanted."""
     wanted = (_extension.read_config_value(_extension.TRACKER_KEY) or "1")
     if wanted.strip().lower() in ("0", "no", "off", "false"):
+        return None
+    # The one in the packages is made for this glibc and later ones.  Find out
+    # here, because after execv() there is no way back.
+    try:
+        glibc = os.confstr("CS_GNU_LIBC_VERSION").split()[1].split(".")
+        if (int(glibc[0]), int(glibc[1])) < TRACKER_GLIBC:
+            return None
+    except (AttributeError, IndexError, OSError, ValueError):
         return None
     here = os.path.dirname(os.path.realpath(__file__))
     for directory in (here, "/usr/bin", "/usr/local/bin"):

@@ -10,7 +10,13 @@ This extension adds a second, optional column called "Total Size" that shows
 the recursive on-disk size of a folder's contents, the same number you get
 from right-click -> Properties.
 
-Sizes are measured in the background and cached on disk, keyed by directory
+Sizes come from the tracker, a small program that starts at login, reads the
+home folder and the local drives once and then follows every change.  It is asked
+over a Unix socket, and says so when a total on screen changes.  See
+tracker/README.md.
+
+Without it, and for folders it does not follow, such as those on other computers,
+sizes are measured in the background and cached on disk, keyed by directory
 mtime, so scrolling a folder list never blocks the UI and re-visiting a folder
 is instant -- across restarts, not just within a session.  Directories you
 visit are watched, so edits anywhere beneath them drop the stale total.  While
@@ -69,7 +75,10 @@ cache.  v0.6.0 adds two more writes, both one-off, listed below.
     (CPython itself writes a __pycache__/ bytecode directory next to this file
     when nautilus imports it, as it does for any Python module.  That is the
     interpreter, not this extension, and it is safe to delete.)
-  * No network.  There is no socket, urllib, requests, http, or DNS use.
+  * No network.  There is no urllib, requests, http, or DNS use.  The one
+    socket is a Unix socket, $XDG_RUNTIME_DIR/show-folder-size.sock, to the
+    tracker of the same user; see _Tracker.  It is sent the paths of the folders
+    on screen and answers with their sizes.
   * No subprocesses.  There is no os.system, subprocess, popen, exec*, or
     fork.  Nothing external is invoked.
   * No symlink following.  GIO does not descend into symlinked directories,
@@ -83,8 +92,8 @@ cache.  v0.6.0 adds two more writes, both one-off, listed below.
     show-folder-size-index no longer de-duplicate by (st_dev, st_ino): they
     used to, which made a pre-indexed folder disagree with the same folder
     measured live.  `du` de-duplicates, so totals here can exceed `du`.
-  * Imports are stdlib + PyGObject only: os, stat, sys, json, queue, tempfile,
-    threading, time, collections, gi (GObject/GLib/Gio/Nautilus).  No
+  * Imports are stdlib + PyGObject only: os, stat, sys, json, queue, socket,
+    tempfile, threading, time, zlib, collections, gi (GObject/GLib/Gio/Nautilus).  No
     third-party dependencies.
 
 The only side effects are: CPU/IO from directory traversal, memory for the
@@ -111,6 +120,7 @@ The same config files also hold:
 
   numeric_sort=0    turn off the invisible sort key, so the column sorts
                     alphabetically again.  On by default.  See "sorting".
+  tracker=0         do not start or ask the tracker; measure instead.
 
 WHY IT IS BUILT THIS WAY (three bugs' worth of hard-won detail)
 --------------------------------------------------------------

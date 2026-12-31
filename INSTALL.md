@@ -20,9 +20,11 @@ the defaults gave you.
 **Debian, Ubuntu, Mint, Pop!\_OS:**
 
 ```bash
-sudo apt install ./show-folder-size-nautilus_1.2.0_all.deb
+sudo apt install ./show-folder-size-nautilus_*_amd64.deb
 nautilus -q
 ```
+
+On a computer with an ARM processor the file ends in `arm64.deb` instead.
 
 Installing in a terminal like this asks where to keep the size cache. A
 double-click install does **not** ask: GNOME Software drives dpkg through
@@ -38,8 +40,8 @@ show-folder-size-setup
 
 or open **Folder Size Setup** from the applications menu. Use it to move the
 cache, switch on-disk caching off entirely, turn the column on or off,
-pre-index whole drives with a progress bar, and choose whether folder sizes
-are re-indexed at login.
+pre-index whole drives with a progress bar, and choose whether
+[the tracker](#7-the-tracker-on-by-default-from-the-packages) starts at login.
 
 The package also installs `show-folder-size-index` for the same indexing on
 the command line.
@@ -47,7 +49,7 @@ the command line.
 **Fedora Workstation:**
 
 ```bash
-sudo dnf install ./show-folder-size-nautilus-1.2.0-1.noarch.rpm
+sudo dnf install ./show-folder-size-nautilus-*.x86_64.rpm
 nautilus -q
 ```
 
@@ -60,14 +62,14 @@ Setup**, same as above.
 To build one from a clone:
 
 ```bash
-sudo dnf install rpm-build          # once
+sudo dnf install rpm-build gcc      # once
 ./build-rpm.sh
-sudo dnf install dist/show-folder-size-nautilus-*.noarch.rpm
+sudo dnf install dist/show-folder-size-nautilus-*.x86_64.rpm
 ```
 
-`build-rpm.sh` also runs on Debian and Ubuntu (`sudo apt install rpm`), since
-the package is `noarch` with nothing compiled in it. What a build there cannot
-do is run the two validators in `%check`; it skips them with a message rather
+`build-rpm.sh` also runs on Debian and Ubuntu (`sudo apt install rpm gcc`), since
+the one compiled program in it needs nothing but glibc 2.34 or later. What a build
+there cannot do is run the two validators in `%check`; it skips them with a message rather
 than failing. The `.rpm` has been installed on the maintainer's Fedora
 Workstation, and on Fedora 45 test systems with GNOME (Nautilus 51.2) and
 with KDE (Dolphin 26.12).
@@ -147,6 +149,11 @@ into `~/.local/share/nautilus-python/extensions/`. It prints the command it is
 about to run and goes ahead with it, because a script that only advises you to
 install the dependency leaves the extension on disk in a state where nautilus
 ignores it and nothing says why.
+
+With a C compiler there (`gcc`), it also compiles the tracker into
+`~/.local/bin/show-folder-size-tracker`, starts it, and writes
+`~/.config/autostart/io.github.doggylover314.ShowFolderSizeIndex.desktop` so that
+it starts at each login. Without a compiler, folders are measured instead.
 
 If the install fails, or no package manager it recognises is present, it stops
 with an error and copies nothing. `--skip-deps` copies the file and leaves the
@@ -231,7 +238,7 @@ default already in it, marked `%config(noreplace)` so your edits survive an
 upgrade. Either way the per-user file above overrides it.
 
 The same two files also take `autostart_dirs=` (see
-[Indexing at login](#7-indexing-at-login-on-by-default-from-the-packages)) and
+[The tracker](#7-the-tracker-on-by-default-from-the-packages)) and
 `numeric_sort=` (see [4. The column](#4-the-column-usually-automatic)).
 
 ## 6. Pre-index your drives (optional)
@@ -250,29 +257,33 @@ From a clone it's `./show-folder-size-index`. `--help` lists the rest.
 Indexing only ever reads. It can be stopped at any point — drives already
 finished are kept rather than discarded.
 
-## 7. Indexing at login (on by default from the packages)
+## 7. The tracker (on by default from the packages)
 
-Both the `.deb` and the `.rpm` install a system-wide autostart entry, so every account on the
-machine keeps its folder sizes ready without doing anything:
+Both the `.deb` and the `.rpm` install a system-wide autostart entry, so every
+account on the machine has folder sizes that are always right without doing
+anything:
 
 ```
 /etc/xdg/autostart/io.github.doggylover314.ShowFolderSizeIndex.desktop
 ```
 
-It runs `show-folder-size-index --autostart`, which waits 30 seconds after
-login, drops to `nice 10`, indexes **your home directory** in full the first
-time and then only re-measures what changed, and exits. It is not a service
-and nothing stays resident. Only one copy runs at a time.
+It runs `show-folder-size-index --autostart`, which waits 30 seconds after login
+and then becomes `show-folder-size-tracker`. That reads **your home folder and
+every local drive** once, at low priority, and stays to follow every change. The
+[README](README.md#at-login-the-tracker) says what it costs and what it can't
+follow.
 
-To index something other than your home directory, tick the drives in
-**Folder Size Setup** and press *Use the drives ticked above*, or write it
-yourself:
+To follow something else, tick the drives in **Folder Size Setup** and press *Use
+the drives ticked above*, or write it yourself:
 
 ```ini
 # ~/.config/show-folder-size-nautilus.conf
 # colon-separated, like PATH
 autostart_dirs=/home/you:/mnt/data
 ```
+
+With `tracker=0` in that file there is no tracker. The login entry then indexes
+your home folder and exits, and folders are measured when you look at them.
 
 To turn it off for your account, use the switch in **Folder Size Setup**, or
 by hand:
@@ -288,14 +299,11 @@ A user file of the same name replaces the system one, and `Hidden=true` means
 Do not edit or delete the file in `/etc/xdg/autostart` itself: a package
 upgrade restores it, and it applies to every user rather than just you.
 
-Installing from a clone rather than a package gives you no system entry, so
-nothing runs at login until you switch it on in **Folder Size Setup**, which
-then writes a complete entry into `~/.config/autostart` instead.
-
-Watch what it did:
+See what it knows, and what the login entry did:
 
 ```bash
-journalctl --user -b | grep show-folder-size-index
+show-folder-size-tracker --status
+journalctl --user -b | grep show-folder-size
 ```
 
 ## 7b. Keeping it updated
@@ -409,9 +417,12 @@ Compare against `du -sb --apparent-size` for a closer match.
 ### Uninstall
 
 ```bash
-rm ~/.local/share/nautilus-python/extensions/show_folder_size.py
+./install.sh --uninstall      # from the clone; also removes the tracker
 nautilus -q
 ```
+
+or, if you copied the file by hand,
+`rm ~/.local/share/nautilus-python/extensions/show_folder_size.py`.
 
 Since v0.3.0 there is also a cache to remove if you want it gone, since v0.6.0
 a marker recording that the column was auto-enabled, and since v1.0.0 an

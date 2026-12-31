@@ -1,17 +1,17 @@
-// tracker.c -- PROTOTYPE: folder totals that follow file operations, small.
+// tracker.c -- knows how large every folder is, by following file operations.
 //
-// The same program as ../home-tracker/tracker.py, whose README says what it is
-// for and how to talk to it.  Made from ../fast-a and ../fast-b; NOTES.md says
-// what came from which, and why.
+// Reads the folders once and is told by the kernel about every change after
+// that, so a total is there the moment somebody asks.  README.md, beside this
+// file, says how to talk to it and what it cannot do.  drives.c, a part of this
+// program, runs one such process for each drive.
 //
-//   gcc -O2 -Wall -Wextra -o tracker tracker.c
+//   ./build.sh show-folder-size-tracker
 //
 // WHAT IT REMEMBERS
 //
-// tracker.py remembers the name, size and inode number of every file.  This
-// one remembers folders only: 40 bytes each, 10 more to find them, and the
-// name.  When something changes in a folder, that folder alone is read again,
-// which takes some microseconds.  Two things go beyond that:
+// Folders only: 40 bytes each, 10 more to find them, and the name.  When
+// something changes in a folder, that folder alone is read again, which takes
+// some microseconds.  Two things go beyond that:
 //
 //   * The inode numbers of the files, 1 to 2 bytes each, because a write
 //     through one name of a hard-linked file has to be found at the others.
@@ -20,10 +20,10 @@
 //
 // HOW IT STAYS RIGHT
 //
-// By the three rules in tracker.py: an event is a reason to look and never a
-// fact; a folder is watched before it is listed; a path is only believed after
-// checking the inode number it leads to.  And as there, a folder is recognised
-// by its watch number wherever it went.
+// By three rules: an event is a reason to look and never a fact; a folder is
+// watched before it is listed; a path is only believed after checking the inode
+// number it leads to.  A folder is recognised by its watch number wherever it
+// went.
 //
 // SAFETY
 //
@@ -64,6 +64,26 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 typedef int64_t i64;
+
+// strtoul() and its like need glibc 2.38 or later if this is compiled there.
+static u64 number(const char **at)
+{
+    u64 value = 0;
+    while (**at >= '0' && **at <= '9')
+        value = value * 10 + (u64)(*(*at)++ - '0');
+    return value;
+}
+
+static u32 option_number(const char *text)
+{
+    const char *at = text;
+    u64 value = number(&at);
+    if (*at || at == text || value > UINT32_MAX) {
+        fprintf(stderr, "not a number: %s\n", text);
+        exit(2);
+    }
+    return (u32)value;
+}
 
 // --- tuning ------------------------------------------------------------------
 
@@ -3667,7 +3687,8 @@ static u32 default_watches(void)
     ssize_t size = fd < 0 ? 0 : read(fd, text, sizeof text - 1);
     if (fd >= 0)
         close(fd);
-    unsigned long value = size > 0 ? strtoul(text, NULL, 10) / WATCH_SHARE : 0;
+    const char *at = text;
+    u64 value = size > 0 ? number(&at) / WATCH_SHARE : 0;
     long count = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
     if (count > 0 && page > 0) {
         u64 most = (u64)count * (u64)page / MEMORY_SHARE / WATCH_BYTES;
@@ -3759,7 +3780,7 @@ int main(int count, char **words)
         else if (!strcmp(word, "--without") && ++i)
             PUSH(without, words[i]);
         else if (!strcmp(word, "--max-watches") && ++i)
-            max_watches = (u32)strtoul(next, NULL, 10);
+            max_watches = option_number(next);
         else if (!strcmp(word, "--recheck") && ++i)
             recheck_s = strtod(next, NULL);
         else

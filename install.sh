@@ -2,12 +2,14 @@
 # Install the Total Size column extension for the current user.
 #
 # Installs nautilus-python if it is missing, then copies one file into
-# ~/.local/share/nautilus-python/extensions/. Also raises the number of folders
-# that may be watched for changes, with sudo, by a file in /etc/sysctl.d.
+# ~/.local/share/nautilus-python/extensions/. If there is a C compiler, it also
+# compiles the tracker, which keeps every folder's size up to date, into
+# ~/.local/bin, and starts it now and at each login. And it raises the number of
+# folders that may be watched for changes, with sudo, by a file in /etc/sysctl.d.
 #
 #   ./install.sh               install the extension, and its one dependency
 #   ./install.sh --skip-deps   copy the file only, touch nothing else
-#   ./install.sh --uninstall   remove the extension
+#   ./install.sh --uninstall   remove the extension and the tracker
 #
 # The .deb and .rpm need none of this. Both declare nautilus-python as a
 # dependency, so apt and dnf install it themselves; this is for running from
@@ -98,8 +100,84 @@ raise_watches() {
     fi
 }
 
+# The tracker. The column works without it, by measuring, so nothing here stops
+# the installation either.
+TRACKER="show-folder-size-tracker"
+TRACKER_DEST="${HOME}/.local/bin/${TRACKER}"
+# The name that "Folder Size Setup" and the packages use for their login entry.
+LOGIN_ENTRY="${HOME}/.config/autostart/io.github.doggylover314.ShowFolderSizeIndex.desktop"
+stop_tracker() {
+    # Only the one that was installed from here, and only this user's.
+    local pid ended=()
+    for pid in $(pgrep -u "$(id -u)" -x "${TRACKER:0:15}" || true); do
+        if [[ "$(readlink "/proc/${pid}/exe")" == "${TRACKER_DEST}"* ]]; then
+            kill "${pid}" 2>/dev/null && ended+=("${pid}")
+        fi
+    done
+    # It removes its socket when it ends, which must not be the next one's.
+    for pid in "${ended[@]}"; do
+        for _ in {1..40}; do
+            kill -0 "${pid}" 2>/dev/null || break
+            sleep 0.05
+        done
+    done
+}
+install_tracker() {
+    local new="${TRACKER_DEST}.new"
+    if [[ -x "/usr/bin/${TRACKER}" ]]; then
+        step "The tracker is already installed, by the package"
+        return 0
+    fi
+    step "Installing the tracker, which keeps every folder's size up to date"
+    if ! command -v "${CC:-cc}" >/dev/null 2>&1; then
+        echo "    No C compiler, so it is left out and folders are measured instead."
+        echo "    To have it, install gcc and run this again."
+        return 0
+    fi
+    mkdir -p "${TRACKER_DEST%/*}" "${LOGIN_ENTRY%/*}"
+    if ! "${HERE}/tracker/build.sh" "${new}"; then
+        rm -f "${new}"
+        echo "    It could not be compiled. Folders are measured instead."
+        return 0
+    fi
+    stop_tracker
+    mv -f "${new}" "${TRACKER_DEST}"
+    if grep -qs '^Hidden=true' "${LOGIN_ENTRY}"; then
+        echo "    You switched the login entry off, so it is not started."
+        return 0
+    fi
+    cat > "${LOGIN_ENTRY}" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Folder Size Tracker
+Comment=Keep folder sizes for the Total Size column up to date
+Exec="${TRACKER_DEST}" --drives "${HOME}" --background --recheck 0
+Terminal=false
+NoDisplay=true
+Hidden=false
+X-GNOME-Autostart-enabled=true
+EOF
+    echo "    ${TRACKER_DEST}"
+    echo "    ${LOGIN_ENTRY}"
+    if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+        # Not from this terminal, or closing it would end the tracker.
+        setsid "${TRACKER_DEST}" --drives "${HOME}" --background --recheck 0 \
+            </dev/null >/dev/null 2>&1 &
+        echo "    It is running, and starts again at each login."
+    fi
+}
+
 if [[ "${ACTION}" == "uninstall" ]]; then
     rm -fv "${DEST}/${FILE}"
+    if [[ -e "${TRACKER_DEST}" ]]; then
+        stop_tracker
+        rm -fv "${TRACKER_DEST}"
+        # Not an entry that somebody wrote with "Folder Size Setup".
+        if grep -qsF "${TRACKER_DEST}" "${LOGIN_ENTRY}"; then
+            rm -fv "${LOGIN_ENTRY}"
+        fi
+    fi
     if [[ -e "/etc/sysctl.d/${WATCHES_FILE}" ]]; then
         as_root rm -fv "/etc/sysctl.d/${WATCHES_FILE}" \
             || echo "    /etc/sysctl.d/${WATCHES_FILE} is still there; removing it needs root."
@@ -217,7 +295,10 @@ step "Installing the extension"
 mkdir -p "${DEST}"
 cp -v "${SRC}" "${DEST}/"
 
-[[ "${SKIP_DEPS}" -eq 1 ]] || raise_watches
+if [[ "${SKIP_DEPS}" -eq 0 ]]; then
+    raise_watches           # before the tracker looks how many there are
+    install_tracker
+fi
 
 printf '\n%s==> Done.%s Now run:  nautilus -q\n' "${GREEN}" "${OFF}"
 echo "    That closes any open file manager windows; the next launch loads"

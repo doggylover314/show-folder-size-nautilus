@@ -33,7 +33,10 @@ Nothing else, and nothing outside your home directory.
 
 AUTOSTART
 ---------
-The .deb installs the login entry system-wide, in /etc/xdg/autostart, so it
+The login entry runs show-folder-size-index --autostart, which becomes the
+tracker, or indexes if there is none.
+
+The packages install it system-wide, in /etc/xdg/autostart, so it
 applies to every account on the machine.  A normal user cannot edit or delete
 a file there, and should not have to: the XDG autostart spec says a file of
 the same name in ~/.config/autostart REPLACES the system one for that user.
@@ -832,7 +835,16 @@ class SetupWindow(Adw.ApplicationWindow):
     # -- autostart -----------------------------------------------------------
 
     def _build_autostart_group(self):
+        # With the tracker installed, that is what the login entry starts.
+        self._follows = bool(self._indexer.find_tracker())
         group = Adw.PreferencesGroup(
+            title="Keep sizes up to date",
+            description="A small program starts %d seconds after you log in, "
+                        "at low priority. It reads the folders below once and "
+                        "then follows every change, so sizes are there at once "
+                        "and stay right. It uses about 1 to 5 MB of memory."
+                        % self._indexer.AUTOSTART_DELAY_S
+        ) if self._follows else Adw.PreferencesGroup(
             title="Index at login",
             description="Keeps sizes ready without you thinking about it. "
                         "The first login after switching this on measures the "
@@ -848,13 +860,16 @@ class SetupWindow(Adw.ApplicationWindow):
         self._autostart_switch.connect("notify::active",
                                        self._on_autostart_toggled)
 
-        row = Adw.ActionRow(title="Index at every login",
+        row = Adw.ActionRow(title="Start at every login" if self._follows
+                            else "Index at every login",
                             subtitle=self._autostart_source())
         row.add_suffix(self._autostart_switch)
         row.set_activatable_widget(self._autostart_switch)
         group.add(row)
 
-        self._autostart_dirs_row = Adw.ActionRow(title="Folders it will index")
+        self._autostart_dirs_row = Adw.ActionRow(
+            title="Folders it will follow" if self._follows
+            else "Folders it will index")
         group.add(self._autostart_dirs_row)
         self._refresh_autostart_dirs_row()
 
@@ -948,8 +963,9 @@ class SetupWindow(Adw.ApplicationWindow):
         except OSError as error:
             self._say("Could not change the login setting: %s" % error)
             return
-        self._say("Login indexing %s. It takes effect at your next login."
-                  % ("enabled" if wanted else "disabled"))
+        self._say("%s %s. It takes effect at your next login."
+                  % ("Following changes" if self._follows else "Login indexing",
+                     "enabled" if wanted else "disabled"))
 
     def _refresh_autostart_dirs_row(self):
         configured = self._extension.read_config_value(
@@ -958,6 +974,9 @@ class SetupWindow(Adw.ApplicationWindow):
 
         if not targets:
             subtitle = "Nothing selected, so a login run would do nothing"
+        elif configured is None and self._follows:
+            subtitle = ("%s and every local drive (the default, until you "
+                        "choose)" % targets[0])
         elif configured is None:
             subtitle = "%s (the default, until you choose)" % targets[0]
         else:
@@ -990,7 +1009,9 @@ class SetupWindow(Adw.ApplicationWindow):
             return
 
         self._refresh_autostart_dirs_row()
-        self._say("The login run will index:\n%s" % "\n".join(chosen))
+        self._say("%s\n%s" % ("From your next login on, these are followed:"
+                              if self._follows else "The login run will index:",
+                              "\n".join(chosen)))
 
     # -- feedback ------------------------------------------------------------
 

@@ -28,13 +28,22 @@
 //
 // What is left out is named in the answer, and whoever asked can measure it.
 //
+// WHEN
+//
+// Those that are there at the start are read then, one after the other.  One that
+// is mounted later is left alone until somebody asks about a folder on it, or one
+// that contains it.  While a drive is being read it cannot be unmounted, and a
+// backup that mounts a drive, copies and unmounts it must not fail because of us.
+//
 // They are read one after the other, so that the home folder is ready first and
 // two partitions of one hard drive are not read against each other.
 
 static const char *const LOCAL[] = {
     "ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs", "jfs", "reiserfs", "nilfs2",
     "vfat", "exfat", "ntfs", "ntfs3", "fuseblk", "zfs", "bcachefs", "hfsplus",
-    "ufs", "udf", NULL
+    "ufs", "udf",
+    // Encrypted folders.  Changes to them only ever come through the mount.
+    "fuse.gocryptfs", "fuse.cryfs", NULL
 };
 // Good enough for a folder that was named.
 static const char *const NAMED[] = {
@@ -52,6 +61,7 @@ struct mount { u32 id; u64 disk; char *root, *path; bool local, good; };
 struct drive {
     char *path;                 // where it is mounted, or the folder named
     bool named, keep;
+    bool resting;               // do not read it before somebody asks
     u32 id;                     // of the mount
     struct client link;         // .fd is -1 while no process is running
     pid_t pid;
@@ -127,16 +137,17 @@ static void mounts_read(mount_list *list)
     for (char *line = text, *next; line && *line; line = next) {
         struct mount m = { 0 };
         char *word, *type;
-        unsigned major = 0, minor = 0;
         next = strchr(line, '\n');
         if (next)
             *next++ = 0;
         line = next_word(line, &word);
-        m.id = (u32)strtoul(word, NULL, 10);
+        const char *digits = word;
+        m.id = (u32)number(&digits);
         line = next_word(line, &word);
         line = next_word(line, &word);
-        sscanf(word, "%u:%u", &major, &minor);
-        m.disk = (u64)major << 32 | minor;
+        digits = word;
+        u64 major = number(&digits), minor = *digits++ == ':' ? number(&digits) : 0;
+        m.disk = major << 32 | minor;
         line = next_word(line, &m.root);
         line = next_word(line, &m.path);
         type = strstr(line, " - ");
@@ -374,6 +385,7 @@ static void view_start(struct view *view)
     view->parts.p = NULL;
     view->parts.n = view->parts.cap = 0;
     if (d) {
+        d->resting = false;
         part_add(view, d, view->path);
         if (!is_ready(d)) {
             view->parts.p[0].heard = true;
@@ -419,12 +431,14 @@ static void status_tell(struct view *view, bool late)
         struct drive *d = drives.p[i];
         putf(&c->out, "%s{\"path\": ", i ? ", " : "");
         put_string(&c->out, d->path);
-        putf(&c->out, ", \"process\": %d, \"scanning\": %s, \"directories\": %llu"
-             ", \"files\": %llu, \"watches\": %u, \"not followed\": %llu}",
-             (int)d->pid, is_ready(d) ? "false" : "true",
+        putf(&c->out, ", \"process\": %d, \"waiting\": %s, \"scanning\": %s"
+             ", \"directories\": %llu, \"files\": %llu, \"watches\": %u"
+             ", \"not followed\": %llu}",
+             (int)d->pid, d->resting ? "true" : "false",
+             is_ready(d) || d->resting ? "false" : "true",
              (unsigned long long)d->dirs, (unsigned long long)d->files,
              d->watches, (unsigned long long)d->blind);
-        behind |= !is_ready(d) && d->granted != UINT32_MAX;
+        behind |= !is_ready(d) && !d->resting && d->granted != UINT32_MAX;
         dirs_in_all += d->dirs;
         files_in_all += d->files;
         watches += d->watches;
@@ -543,7 +557,7 @@ static double drives_start(void)
             }
             continue;
         }
-        if (d->link.fd >= 0 || d->pid)
+        if (d->link.fd >= 0 || d->pid || d->resting)
             continue;
         if (time < d->not_before) {
             sooner(&rest, d->not_before - time);
@@ -565,6 +579,7 @@ static double drives_start(void)
 // Compare what is there with what should be.
 static void drives_plan(void)
 {
+    static bool started;
     mount_list mounts = { 0 }, chosen = { 0 };
     VEC(struct drive *) order = { 0 };
     bool changed = false;
@@ -618,7 +633,8 @@ static void drives_plan(void)
             if (!d)
                 die("out of memory");
             *d = (struct drive){ .path = copy_of(m->path), .id = m->id,
-                                 .named = m->good, .link = { .fd = -1 } };
+                                 .named = m->good, .link = { .fd = -1 },
+                                 .resting = started && !m->good };
             changed = true;
         }
         d->keep = true;
@@ -654,6 +670,7 @@ static void drives_plan(void)
         free(chosen.p[i].root);
     free(chosen.p);
     mounts_free(&mounts);
+    started = true;
 }
 
 // --- what they say ---------------------------------------------------------------------------
@@ -705,7 +722,8 @@ static bool hear(const char *line, char *space, struct heard *h)
             if (*at++ != ']')
                 return false;
         } else {
-            u64 value = *at == 't' ? 1 : strtoull(at, NULL, 10);
+            const char *digits = at;
+            u64 value = *at == 't' ? 1 : number(&digits);
             if (!strcmp(key, "bytes"))
                 h->bytes = value;
             else if (!strcmp(key, "partial"))
@@ -781,6 +799,8 @@ static void drive_said(struct drive *d, const char *line)
             PUSH(part->left, copy_of(h.left.p[j]));
         for (u32 j = 0; j < h.left.n; j++) {    // `part` may move from here on
             struct drive *in_it = drive_at(h.left.p[j]);
+            if (in_it)
+                in_it->resting = false;
             if (in_it && is_ready(in_it) && in_it != d
                     && !part_at(view, h.left.p[j]))
                 part_add(view, in_it, h.left.p[j]);
@@ -854,6 +874,7 @@ static void drives_answer(struct client *c, struct buffer *b, const char *line)
                     i++)
                 usleep(1000);
             d->not_before = now() + RELEASED_S;
+            d->resting = true;                  // if it stays, and until asked
             views_start();
         }
         putf(b, "{\"released\": %s}\n", there ? "true" : "false");

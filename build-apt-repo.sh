@@ -34,9 +34,10 @@ ORIGIN="show-folder-size-nautilus"
 # the Conflicts/Replaces rename handling.
 INCLUDE_LEGACY=0
 LEGACY_PACKAGE="nautilus-total-size"
-# Architecture: all packages must still be advertised under each concrete
-# architecture. Some apt versions only fetch binary-<arch> for the arches they
-# are configured for and never look at binary-all, so an arch-all package that
+# Each kind of processor gets its own packages. Architecture: all ones, which
+# is what this project shipped up to 1.2.0, must still be advertised under each
+# as well. Some apt versions only fetch binary-<arch> for the arches they are
+# configured for and never look at binary-all, so an arch-all package that
 # exists only there is invisible on those machines.
 ARCHES=(all amd64 arm64 i386)
 
@@ -117,12 +118,14 @@ for arch in "${ARCHES[@]}"; do
     # release sits in the pool unreachable: apt cannot install one, cannot be
     # rolled back to one, and there is nothing to upgrade FROM, which is the
     # one thing this repository exists to make possible.
-    dpkg-scanpackages -m --arch all pool/main /dev/null 2>/dev/null \
+    dpkg-scanpackages -m --arch "${arch}" pool/main /dev/null 2>/dev/null \
         > "dists/${SUITE}/main/binary-${arch}/Packages"
     gzip -9cn "dists/${SUITE}/main/binary-${arch}/Packages" \
         > "dists/${SUITE}/main/binary-${arch}/Packages.gz"
 done
-echo "  index: $(grep -c '^Package:' "dists/${SUITE}/main/binary-all/Packages") package(s) per architecture"
+for arch in "${ARCHES[@]}"; do
+    echo "  index: ${arch}, $(grep -c '^Package:' "dists/${SUITE}/main/binary-${arch}/Packages" || true) package(s)"
+done
 
 # apt-ftparchive computes the checksums of everything under dists/<suite>,
 # which is what apt verifies each Packages file against. Hand-rolling that is

@@ -68,9 +68,10 @@ CONFEOF
 
         echo "show-folder-size-nautilus: cache dir set to '${CACHE_DIR:-(disabled)}'"
         echo "show-folder-size-nautilus: run 'nautilus -q' to load the extension."
-        echo "show-folder-size-nautilus: folder sizes are indexed at each login;"
-        echo "  open 'Folder Size Setup' (or run show-folder-size-setup) to"
-        echo "  choose which folders, or to turn that off for your account."
+        echo "show-folder-size-nautilus: folder sizes are kept up to date from"
+        echo "  your next login on. Open 'Folder Size Setup' (or run"
+        echo "  show-folder-size-setup) to choose which folders, or to turn that"
+        echo "  off for your account."
         ;;
 esac
 exit 0
