@@ -472,6 +472,48 @@ def take_index_lock():
     return True, fd
 
 
+def find_tracker():
+    """The tracker program, or None if it is not here or not wanted."""
+    wanted = (_extension.read_config_value(_extension.TRACKER_KEY) or "1")
+    if wanted.strip().lower() in ("0", "no", "off", "false"):
+        return None
+    here = os.path.dirname(os.path.realpath(__file__))
+    for directory in (here, "/usr/bin", "/usr/local/bin"):
+        path = os.path.join(directory, _extension.TRACKER_NAME)
+        if os.access(path, os.X_OK) and os.path.isfile(path):
+            return path
+    return None
+
+
+def become_tracker(program, report):
+    """Turn into the tracker, which follows every change until logout.
+
+    It reads each drive once, which is what the login run was for, so there is
+    nothing left to index.  Becoming it, rather than starting it, leaves no
+    Python process behind to wait for its end.
+
+    Unless somebody has chosen folders, it follows the home directory and every
+    local drive.  Someone who did choose gets those and no others.
+    """
+    configured = _extension.read_config_value(_extension.AUTOSTART_DIRS_KEY)
+    targets = [path for path in autostart_targets() if os.path.isdir(path)]
+    if configured is None:
+        targets.insert(0, "--drives")
+    elif not targets:
+        report("no directories configured; nothing to follow.")
+        return
+    else:
+        targets.insert(0, "--only")
+    # --recheck 0: the column measures what cannot be followed when it shows
+    # it, so there is no point in reading that again and again.
+    words = [program, *targets, "--background", "--recheck", "0"]
+    report("starting %s" % " ".join(words))
+    try:
+        os.execv(program, words)
+    except OSError as error:
+        report("could not start the tracker (%s); indexing instead." % error)
+
+
 def _run_autostart(args):
     """The login run: full the first time, refresh afterwards.
 
@@ -482,6 +524,13 @@ def _run_autostart(args):
     def report(message):
         print("[show-folder-size-index] %s" % message, file=sys.stderr,
               flush=True)
+
+    tracker = find_tracker()
+    if tracker:
+        if args.delay > 0:
+            time.sleep(args.delay)
+        become_tracker(tracker, report)     # returns only if that failed
+        args.delay = 0
 
     if not _extension.CACHE_PATH:
         report("on-disk caching is off; nothing to index.")

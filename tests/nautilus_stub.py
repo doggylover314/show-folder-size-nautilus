@@ -16,6 +16,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def load_extension():
+    # A tracker that happens to run on this computer is none of our business.
+    os.environ.setdefault("SHOW_FOLDER_SIZE_TRACKER", "")
     import gi
     from gi.repository import GObject
 

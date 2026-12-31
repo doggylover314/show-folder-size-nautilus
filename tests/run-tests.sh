@@ -58,6 +58,9 @@ run "marks and files: totals that are too low, and the sizes of files" \
 run "folder watches: the limit is raised, in every way to install" \
     python3 "${HERE}/test_watch_limit.py"
 
+run "tracker: the column with it, without it, and in between" \
+    python3 "${HERE}/test_tracker_column.py"
+
 run "ABI selection (no network needed)" \
     python3 "${HERE}/test_abi_selection.py"
 

@@ -259,6 +259,7 @@ Requires: nautilus-python (python3-nautilus) for libnautilus-extension 4.0.
 import json
 import os
 import queue
+import socket
 import stat
 import sys
 import tempfile
@@ -481,6 +482,26 @@ VIEW_SWITCH_MS = 100
 # gone when there are this many, and then when there are twice as many as
 # turned out to be left.
 UNSEEN_PRUNE_AT = 1000
+
+# The tracker (tracker/tracker.c) follows every change on the local drives and
+# knows each total at once.  It is asked over a socket; without it, or for what
+# it does not follow, folders are measured as they always were.
+TRACKER_NAME = "show-folder-size-tracker"
+TRACKER_ENV_VAR = "SHOW_FOLDER_SIZE_TRACKER"    # another socket, or "" for none
+TRACKER_KEY = "tracker"   # config: 0 for never
+TRACKER_RETRY_S = 5       # how often to look whether it is there
+TRACKER_WAIT_S = 1.0      # it answers in a millisecond; if not, measure
+TRACKER_RESCAN_S = 4.0    # it lost track and reads everything again: wait this
+TRACKED_LIMIT = 2000      # rows it is asked about at once
+
+# Folders on other computers.  Nothing reports what those change, so these are
+# measured again now and then for as long as they are on screen.
+REMOTE_CHECK_S = 30
+REMOTE_COST_FACTOR = 20   # or this many times as long as measuring takes
+REMOTE_FILESYSTEMS = frozenset((
+    "nfs", "nfs4", "cifs", "smb3", "smbfs", "ncpfs", "afs", "ceph", "coda",
+    "9p", "virtiofs", "vboxsf", "prl_fs", "davfs", "lustre", "gfs2", "ocfs2",
+    "orangefs", "beegfs"))
 WORKER_BACKOFF_S = 0.1    # pause after an unexpected worker error, see below
 
 CACHE_ENV_VAR = "SHOW_FOLDER_SIZE_CACHE"
@@ -1413,6 +1434,119 @@ def save_cache(entries, shards=None):
 
 # --- the extension ----------------------------------------------------------
 
+def _tracker_socket():
+    """Where the tracker listens, or "" if it is not to be used."""
+    path = os.environ.get(TRACKER_ENV_VAR)
+    if path is not None:
+        return path
+    if (read_config_value(TRACKER_KEY) or "1").strip().lower() in (
+            "0", "no", "off", "false"):
+        return ""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    return os.path.join(runtime, "show-folder-size.sock") if runtime else ""
+
+
+class _Tracker:
+    """A connection to the tracker, for the main thread only.
+
+    Never waits for it.  What it says arrives as on_said(path, dict), and
+    on_lost() is called when it is gone.  Its protocol is in tracker/README.md.
+    """
+
+    def __init__(self, on_said, on_lost):
+        self._on_said, self._on_lost = on_said, on_lost
+        self._path = _tracker_socket()
+        self._socket = None
+        self._sources = {}              # GLib's number for reading, writing
+        self._received, self._to_send = b"", b""
+        self._next_try = 0.0
+
+    def ready(self):
+        """Is it there?  Looks for it now and then if it was not."""
+        if self._socket is not None:
+            return True
+        now = time.monotonic()
+        if not self._path or now < self._next_try:
+            return False
+        self._next_try = now + TRACKER_RETRY_S
+        link = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        link.setblocking(False)
+        try:
+            link.connect(self._path)
+        except OSError:                 # also if it has no time for us
+            link.close()
+            return False
+        self._socket = link
+        self._sources["in"] = GLib.io_add_watch(
+            link.fileno(), GLib.PRIORITY_DEFAULT,
+            GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR,
+            self._on_readable)
+        _log("the tracker is there")
+        return True
+
+    def ask(self, what, path):
+        if self._socket is not None:
+            self._to_send += json.dumps(
+                {"ask": what, "path": path}).encode("ascii") + b"\n"
+            self._send()
+
+    def _send(self, *_args):
+        try:
+            while self._to_send and self._socket is not None:
+                sent = self._socket.send(self._to_send)
+                self._to_send = self._to_send[sent:]
+        except (BlockingIOError, InterruptedError):
+            if "out" not in self._sources:
+                self._sources["out"] = GLib.io_add_watch(
+                    self._socket.fileno(), GLib.PRIORITY_DEFAULT,
+                    GLib.IOCondition.OUT, self._send)
+            return GLib.SOURCE_CONTINUE
+        except OSError:
+            self.close()
+            GLib.idle_add(self._lost, priority=GLib.PRIORITY_DEFAULT)
+        self._sources.pop("out", None)
+        return GLib.SOURCE_REMOVE
+
+    def _lost(self):
+        self._on_lost()
+        return GLib.SOURCE_REMOVE
+
+    def _on_readable(self, _fd, _condition):
+        try:
+            data = self._socket.recv(262144)
+        except (BlockingIOError, InterruptedError):
+            return GLib.SOURCE_CONTINUE
+        except OSError:
+            data = b""
+        if not data:
+            self._sources.pop("in", None)       # returning False removes it
+            self.close()
+            self._on_lost()
+            return GLib.SOURCE_REMOVE
+        lines = (self._received + data).split(b"\n")
+        self._received = lines.pop()
+        for line in lines:
+            try:
+                said = json.loads(line)
+                path = said.get("path")
+                if said.get("watching") and path:
+                    self._on_said(path, said)
+            except Exception as exc:
+                _log("cannot make sense of the tracker: %r" % (exc,))
+            if self._socket is None:
+                return GLib.SOURCE_REMOVE       # closed in there
+        return GLib.SOURCE_CONTINUE
+
+    def close(self):
+        for source in self._sources.values():
+            GLib.source_remove(source)
+        self._sources.clear()
+        if self._socket is not None:
+            self._socket.close()
+        self._socket = None
+        self._received = self._to_send = b""
+
+
 class ShowFolderSizeColumn(GObject.GObject,
                       Nautilus.ColumnProvider,
                       Nautilus.InfoProvider):
@@ -1481,8 +1615,24 @@ class ShowFolderSizeColumn(GObject.GObject,
         self._unseen_prune_at = UNSEEN_PRUNE_AT
         self._ask_id = None             # running while _unseen is asked about
         self._epoch = 0                 # goes up whenever everything stops
+        # What the tracker knows.  By the path of the row, which may lead
+        # through a link; the tracker knows the real one only.
+        self._live = {}                 # path -> (bytes, partial, left out)
+        self._asked = {}                # path -> when to stop waiting for it
+        self._refused = set()           # it does not know these
+        self._names = {}                # real path -> {paths of rows}
+        self._reals = {}                # and the other way round
+        self._left = {}                 # what it leaves out: path ->
+                                        # (bytes, partial, when, seconds)
+        self._left_pending = set()
+        self._asked_id = None           # timer for _asked
+        self._remote_id = None          # timer for folders on other computers
+        self._real_dir = ("", "", 0.0)  # the last one: path, real path, when
+        self._remote_mounts = ((), 0.0)
+        self._tracker = _Tracker(self._on_tracked, self._on_tracker_lost)
         _ensure_column_visible()
         self._follow_view()
+        self._follow_ejecting()
         threading.Thread(target=self._load_cache_worker,
                          name="show-folder-size-load", daemon=True).start()
         self._pump_start()
@@ -1618,6 +1768,16 @@ class ShowFolderSizeColumn(GObject.GObject,
         mtime_ns = info.st_mtime_ns
         self._remember_row(path, file_info)
         cached = self._cache.get(path)
+        if self._ask_tracker(path):
+            # It knows the total, or will say so in a moment; until then, show
+            # what there is.  No measuring and no watches: it has them.
+            self._awaiting_reread.discard(path)
+            total = self._live_total(path)
+            if total is not None:
+                return cell_value(total[0], partial=total[1]), None, 0
+            if cached is not None and cached[1] >= 0:
+                return cell_value(cached[1], partial=len(cached) > 2), None, 0
+            return cell_value(0, PENDING_TEXT), None, 0
         if cached is not None and cached[0] == mtime_ns:
             self._cache.move_to_end(path)
             # Nautilus came back for this value, so the nudging worked and
@@ -1672,10 +1832,275 @@ class ShowFolderSizeColumn(GObject.GObject,
             return
         self._rows[path] = file_info
         self._rows.move_to_end(path)
-        while len(self._rows) > MONITOR_LIMIT:
+        limit = TRACKED_LIMIT if self._live else MONITOR_LIMIT
+        while len(self._rows) > limit:
             old_path, _info = self._rows.popitem(last=False)
             self._cost.pop(old_path, None)
             self._scanned.discard(old_path)
+            self._forget_tracked(old_path)
+
+    # -- what the tracker knows ----------------------------------------------
+
+    @staticmethod
+    def _is_shown(file_info):
+        """Does anybody but us still hold on to this row?
+
+        Nautilus lets go of its files when a window moves on, and does not
+        say so.  Ours is the last reference then.
+        """
+        return getattr(file_info, "__grefcount__", 2) > 1
+
+    def _real_path(self, path):
+        """The path without links, as the tracker knows it.
+
+        The row itself is a folder and no link; what leads there may be one.
+        Rows come folder by folder, so remembering one of them will do.
+        """
+        above, name = os.path.split(path)
+        now = time.monotonic()
+        if self._real_dir[0] != above or now - self._real_dir[2] > 2:
+            self._real_dir = (above, os.path.realpath(above), now)
+        return os.path.join(self._real_dir[1], name)
+
+    def _ask_tracker(self, path):
+        """True if the total of this row comes from the tracker."""
+        if path in self._live or path in self._asked:
+            return True
+        if not self._listed or not self._tracker.ready():
+            self._refused.discard(path)
+            return False
+        if path in self._refused:
+            return False                    # it will say if that changes
+        real = self._real_path(path)
+        self._names.setdefault(real, set()).add(path)
+        self._reals[path] = real
+        self._wait_for_tracker(path, TRACKER_WAIT_S)
+        self._tracker.ask("watch", real)
+        return path in self._asked          # sending may have failed
+
+    def _wait_for_tracker(self, path, seconds):
+        self._asked[path] = time.monotonic() + seconds
+        if self._asked_id is None:
+            self._asked_id = GLib.timeout_add(200, self._on_waited)
+
+    def _on_waited(self):
+        """Timer: measure what the tracker has not answered in time."""
+        now = time.monotonic()
+        for path in [p for p, until in self._asked.items() if until < now]:
+            del self._asked[path]
+            self._refused.add(path)         # but it may still say something
+            self._measure_instead(path)
+        if self._asked:
+            return GLib.SOURCE_CONTINUE
+        self._asked_id = None
+        return GLib.SOURCE_REMOVE
+
+    def _forget_tracked(self, path):
+        """This row is of no interest any more."""
+        self._live.pop(path, None)
+        self._asked.pop(path, None)
+        self._refused.discard(path)
+        real = self._reals.pop(path, None)
+        paths = self._names.get(real)
+        if paths is not None:
+            paths.discard(path)
+            if not paths:
+                del self._names[real]
+                self._tracker.ask("forget", real)
+
+    def _on_tracked(self, real, said):
+        """The tracker says something about a folder."""
+        status = said.get("status")
+        for path in list(self._names.get(real, ())):
+            file_info = self._rows.get(path)
+            if file_info is None or not self._is_shown(file_info):
+                self._rows.pop(path, None)
+                self._forget_tracked(path)
+                continue
+            if status == "live" and real not in said["other disks"]:
+                self._asked.pop(path, None)
+                self._refused.discard(path)
+                self._live[path] = (said["bytes"], bool(said["partial"]),
+                                    tuple(said["other disks"]))
+                self._show_live(path)
+            elif status == "scanning" and path in self._live:
+                # It was known until now, so it soon will be again.
+                del self._live[path]
+                self._wait_for_tracker(path, TRACKER_RESCAN_S)
+            else:
+                waiting = path in self._live or path in self._asked
+                self._live.pop(path, None)
+                self._asked.pop(path, None)
+                self._refused.add(path)
+                if waiting:
+                    self._measure_instead(path)
+
+    def _on_tracker_lost(self):
+        """It ended.  Everything as if it had never been there."""
+        _log("the tracker is gone")
+        rows = list(self._live) + list(self._asked)
+        self._drop_tracker()
+        for path in rows:
+            self._measure_instead(path)
+
+    def _drop_tracker(self):
+        self._tracker.close()
+        for state in (self._live, self._asked, self._refused, self._names,
+                      self._reals):
+            state.clear()
+
+    def _measure_instead(self, path):
+        """What _resolve would have done, had there been no tracker."""
+        file_info = self._rows.get(path)
+        if file_info is None or not self._is_shown(file_info) \
+                or not self._list_in_view():
+            return
+        try:
+            mtime_ns = os.lstat(path).st_mtime_ns
+        except OSError:
+            return
+        self._watch(path)
+        self._enqueue(path, mtime_ns, file_info)
+
+    def _live_total(self, path):
+        """(bytes, partial), or None as long as a part of it is not known."""
+        live = self._live.get(path)
+        if live is None:
+            return None
+        num_bytes, partial, left = live
+        for other in left:
+            known = self._left.get(other)
+            if known is None or time.monotonic() - known[2] > max(
+                    REMOTE_CHECK_S, known[3] * REMOTE_COST_FACTOR):
+                self._measure_left(other)
+            if known is None:
+                num_bytes = None
+            elif num_bytes is not None:
+                num_bytes += known[0]
+                partial = partial or known[1]
+        if left:
+            self._start_remote_timer()
+        return None if num_bytes is None else (num_bytes, partial)
+
+    def _measure_left(self, path):
+        """Something that the tracker does not follow, inside what it does."""
+        if path not in self._left_pending:
+            self._left_pending.add(path)
+            self._start_workers()
+            self._work_queue.put(("left", path, self._epoch))
+
+    def _on_left(self, path, num_bytes, partial, seconds, epoch):
+        self._left_pending.discard(path)
+        if epoch != self._epoch:
+            return
+        if num_bytes < 0:
+            num_bytes, partial = 0, True
+        if partial is None:
+            partial = self._left.get(path, (0, False))[1]
+        self._left[path] = (num_bytes, partial, time.monotonic(), seconds)
+        for row, live in list(self._live.items()):
+            if path in live[2]:
+                self._show_live(row)
+
+    def _show_live(self, path):
+        """Main thread: put the tracker's number in the cell, and keep it."""
+        file_info = self._rows.get(path)
+        total = self._live_total(path)
+        if file_info is None or total is None:
+            return
+        text = cell_value(total[0], partial=total[1])
+        try:
+            mtime_ns = os.lstat(path).st_mtime_ns
+        except OSError:
+            return                          # gone; that is said separately
+        entry = (mtime_ns, total[0], True) if total[1] \
+            else (mtime_ns, total[0])
+        if self._cache.get(path) != entry:
+            self._cache[path] = entry       # for the next start of Nautilus
+            self._cache.move_to_end(path)
+            self._dirty_shards.add(shard_for(path))
+            self._schedule_save()
+        if not self._write_cell(file_info, text) \
+                and path not in self._awaiting_reread:
+            self._awaiting_reread.add(path)
+            self._nudge(path, [file_info], 1)
+
+    def _follow_ejecting(self):
+        """Have the tracker let go of a drive that is about to be unmounted.
+
+        Only while it reads a new drive is anything open there, but that is
+        just when somebody notices that it was the wrong one.
+        """
+        try:
+            self._volumes = Gio.VolumeMonitor.get()
+            self._volumes.connect("mount-pre-unmount", self._on_ejecting)
+        except Exception as exc:
+            _log("cannot tell when a drive is ejected: %r" % (exc,))
+
+    def _on_ejecting(self, _monitor, mount):
+        path = mount.get_root().get_path()
+        if path and self._tracker.ready():
+            self._tracker.ask("release", path)
+
+    # -- folders on other computers ------------------------------------------
+
+    def _is_remote(self, path):
+        """Is this on another computer, as far as /proc/self/mounts says?"""
+        places, when = self._remote_mounts
+        now = time.monotonic()
+        if now - when > TRACKER_RETRY_S or not when:
+            places = []
+            try:
+                with open("/proc/self/mounts", encoding="utf-8",
+                          errors="surrogateescape") as source:
+                    for line in source:
+                        fields = line.split(" ")
+                        kind = fields[2]
+                        if kind in REMOTE_FILESYSTEMS or kind.startswith(
+                                "fuse."):
+                            place = fields[1]
+                            for code, meant in (("\\040", " "), ("\\011", "\t"),
+                                                ("\\012", "\n"), ("\\134", "\\")):
+                                place = place.replace(code, meant)
+                            places.append(place.rstrip("/") + "/")
+            except (OSError, IndexError):
+                pass
+            places = tuple(places)
+            self._remote_mounts = (places, now)
+        return bool(places) and (path + "/").startswith(places)
+
+    def _start_remote_timer(self):
+        if self._remote_id is None:
+            self._remote_id = GLib.timeout_add_seconds(
+                max(1, REMOTE_CHECK_S // 2), self._remote_tick)
+
+    def _remote_tick(self):
+        """Timer: measure again what may have changed without a word.
+
+        Only what is on screen, and no more than a REMOTE_COST_FACTORth of the
+        time: a folder that takes a minute is looked at every twenty.
+        """
+        going_on = False
+        if self._list_in_view():
+            now = time.monotonic()
+            for path, file_info in list(self._rows.items()):
+                live = self._live.get(path)
+                if live is not None:
+                    if live[2] and self._is_shown(file_info):
+                        going_on = True
+                        self._live_total(path)      # asks for what is old
+                elif path not in self._asked and self._is_remote(path) \
+                        and self._is_shown(file_info):
+                    going_on = True
+                    checked = self._verified.get(path)
+                    if checked is not None and now - checked > max(
+                            REMOTE_CHECK_S - 1, REMOTE_COST_FACTOR
+                            * self._cost.get(path, 0.0)):
+                        self._schedule_refresh([path])
+        if going_on:
+            return GLib.SOURCE_CONTINUE
+        self._remote_id = None
+        return GLib.SOURCE_REMOVE
 
     # -- is there a list to fill in? -----------------------------------------
 
@@ -1789,15 +2214,19 @@ class ShowFolderSizeColumn(GObject.GObject,
         for path, file_infos in self._jobs.items():
             for file_info in file_infos:
                 self._remember_unseen(path, file_info)
+        self._drop_tracker()                  # and it says nothing any more
+        self._left_pending.clear()
         for state in (self._rows, self._jobs, self._queued_at, self._requeues,
                       self._awaiting_reread, self._refresh_due, self._scanned,
                       self._verified, self._cost):
             state.clear()
 
-        for timer in (self._refresh_id, self._watch_id):
+        for timer in (self._refresh_id, self._watch_id, self._asked_id,
+                      self._remote_id):
             if timer is not None:
                 GLib.source_remove(timer)
         self._refresh_id = self._watch_id = None
+        self._asked_id = self._remote_id = None
         self._watch_free = WATCHES_AT_ONCE
         for watches in (self._monitors, self._deep):
             for monitor in watches.values():
@@ -1868,6 +2297,8 @@ class ShowFolderSizeColumn(GObject.GObject,
         self._start_workers()
         self._work_queue.put(("measure", path, mtime_ns, self._epoch))
         self._start_watchdog()
+        if self._is_remote(path):
+            self._start_remote_timer()
         _log("queued %s" % (path,))
 
     def _start_watchdog(self):
@@ -1952,6 +2383,7 @@ class ShowFolderSizeColumn(GObject.GObject,
 
     def _busy(self):
         return (bool(self._jobs) or self._scans_pending > 0
+                or bool(self._left_pending)
                 or self._saves_pending > 0 or not self._cache_loaded)
 
     def _pump(self):
@@ -2049,6 +2481,16 @@ class ShowFolderSizeColumn(GObject.GObject,
                     if root in self._rows:
                         found = _small_tree(root, DEEP_SCAN_LIMIT)
                     self._hand_over(self._on_scanned, root, found)
+                    continue
+                if job[0] == "left":
+                    started = time.monotonic()
+                    num_bytes, partial = -1, True
+                    try:
+                        num_bytes, partial = directory_size(job[1])
+                    except Exception as exc:
+                        _log("measure of %s failed: %r" % (job[1], exc))
+                    self._hand_over(self._on_left, job[1], num_bytes, partial,
+                                    time.monotonic() - started, job[2])
                     continue
                 _kind, path, mtime_ns, epoch = job
                 started = time.monotonic()
@@ -2151,6 +2593,11 @@ class ShowFolderSizeColumn(GObject.GObject,
                 self._verified.popitem(last=False)
         elif path in self._verified:
             return GLib.SOURCE_REMOVE       # that answer is already in
+        if path in self._live:
+            # The tracker has taken over meanwhile, and its number is newer.
+            for state in (self._jobs, self._queued_at, self._requeues):
+                state.pop(path, None)
+            return GLib.SOURCE_REMOVE
         if partial is None:
             # The worker could not tell: keep the mark if there was one.
             partial = len(self._cache.get(path, ())) > 2
@@ -2571,6 +3018,7 @@ class ShowFolderSizeColumn(GObject.GObject,
             self._rows.pop(path, None)
             self._cost.pop(path, None)
             self._scanned.discard(path)
+            self._forget_tracked(path)
 
         if changed:
             self._schedule_save()
@@ -2616,7 +3064,8 @@ class ShowFolderSizeColumn(GObject.GObject,
         """
         # A row that is already due has been counted in the pending timer.
         due = [path for path in paths
-               if path in self._rows and path not in self._refresh_due]
+               if path in self._rows and path not in self._refresh_due
+               and path not in self._live]
         if not due:
             return
         self._refresh_due.update(due)

@@ -56,6 +56,10 @@ class Stand:
     """A bare object to stand in for the provider's `self`."""
 
     _listed, _list_in_view = True, lambda self: True
+    # And there is no tracker: see test_tracker_column.py for when there is.
+    _live, _left_pending = {}, ()
+    _ask_tracker = lambda self, path: False         # noqa: E731
+    _forget_tracked, _is_remote = _ask_tracker, _ask_tracker
 
     def __init__(self, **state):
         self.__dict__.update(state)
